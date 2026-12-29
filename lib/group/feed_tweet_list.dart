@@ -18,6 +18,7 @@ import 'package:quax/group/unrelated_tweets_warning.dart';
 import 'package:quax/release_notes/release_notes_banner.dart';
 import 'package:quax/release_notes/release_notes_model.dart';
 import 'package:quax/tweet/conversation.dart';
+import 'package:quax/tweet/media_filter_widgets.dart';
 import 'package:quax/tweet/top_item.dart';
 import 'package:quax/tweet/tweet_card_style.dart';
 import 'package:quax/tweet/tweet_skeleton.dart';
@@ -66,6 +67,7 @@ class _FeedTweetListState extends State<FeedTweetList> {
   /// Index of the post laid out first, the newer ones above it built only once scrolled to.
   int _anchor = 0;
   bool _anchorPlaced = false;
+  bool? _lastOnlyMedia;
 
   @override
   void didChangeDependencies() {
@@ -182,7 +184,7 @@ class _FeedTweetListState extends State<FeedTweetList> {
       above: _aboveKey.currentContext?.findRenderObject(),
       below: _belowKey.currentContext?.findRenderObject(),
     );
-    final posts = widget.model.feed.shown;
+    final posts = widget.model.state.visiblePosts;
     if (index != null && index < posts.length) widget.onTopItemChanged?.call(posts[index].tweets.first.idStr!);
   }
 
@@ -197,7 +199,17 @@ class _FeedTweetListState extends State<FeedTweetList> {
   Widget _content(ShownFeedView view) {
     // The list opens once it is built from the cache
     if (view.feed.generation == 0) return const TweetsSkeletonPage();
-    _placeAnchorOnce(view.feed.shown);
+    if (_lastOnlyMedia != null && _lastOnlyMedia != view.onlyMedia) {
+      _anchor = 0;
+      _centerKey = UniqueKey();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _scrollController != null && _scrollController!.hasClients) {
+          _scrollController!.jumpTo(0);
+        }
+      });
+    }
+    _lastOnlyMedia = view.onlyMedia;
+    _placeAnchorOnce(view.visiblePosts);
     return RefreshIndicator(
       key: _refreshKey,
       onRefresh: _pull,
@@ -213,8 +225,14 @@ class _FeedTweetListState extends State<FeedTweetList> {
   }
 
   Widget _scrollView(ShownFeedView view) {
-    final posts = view.feed.shown;
+    final posts = view.visiblePosts;
     if (posts.isEmpty) {
+      if (view.onlyMedia && view.feed.shown.isNotEmpty) {
+        if (view.feed.hasMore && !view.pausedByLimit && !view.loadingMore && view.bottomError == null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) => widget.model.loadMore());
+        }
+        return _FilteredEmptyFeed(view: view, chunks: widget.model.chunks, onLoadMore: widget.model.loadMore);
+      }
       return _EmptyFeed(view: view, chunks: widget.model.chunks, emptyMessage: widget.emptyMessage);
     }
     // The list can shrink before the anchor is reset
@@ -264,8 +282,11 @@ class _FeedTweetListState extends State<FeedTweetList> {
 
   /// The post at [index], or the bottom of the list past the last one.
   Widget _below(ShownFeedView view, int index) {
-    final posts = view.feed.shown;
-    if (index >= posts.length - _loadMoreAhead && view.feed.hasMore && view.bottomError == null) {
+    final posts = view.visiblePosts;
+    if (index >= posts.length - _loadMoreAhead &&
+        view.feed.hasMore &&
+        view.bottomError == null &&
+        !view.pausedByLimit) {
       WidgetsBinding.instance.addPostFrameCallback((_) => widget.model.loadMore());
     }
     if (index < posts.length) return _post(posts, index);
@@ -298,9 +319,59 @@ class _BottomOfFeed extends StatelessWidget {
         onRetry: onRetry,
       );
     }
-    return view.loadingMore
-        ? const Column(children: [TweetSeparator(), NextTweetsSkeleton()])
-        : const SizedBox.shrink();
+    if (view.loadingMore) {
+      return const Column(children: [TweetSeparator(), NextTweetsSkeleton()]);
+    }
+    if (view.onlyMedia && view.pausedByLimit && view.feed.hasMore) {
+      return MediaFilterNotice(
+        hiddenCount: view.hiddenCount,
+        hasMore: view.feed.hasMore,
+        pausedByLimit: view.pausedByLimit,
+        onLoadMore: onRetry,
+      );
+    }
+    return const SizedBox.shrink();
+  }
+}
+
+class _FilteredEmptyFeed extends StatelessWidget {
+  final ShownFeedView view;
+  final List<FeedChunk> chunks;
+  final VoidCallback onLoadMore;
+
+  const _FilteredEmptyFeed({required this.view, required this.chunks, required this.onLoadMore});
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomScrollView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      slivers: [
+        SliverToBoxAdapter(child: BackgroundRefreshErrorCards(chunks: chunks)),
+        if (view.bottomError != null)
+          SliverToBoxAdapter(
+            child: ErrorCard(
+              error: view.bottomError!,
+              stackTrace: null,
+              prefix: (l10n) => l10n.unable_to_load_the_next_page_of_tweets,
+              onRetry: onLoadMore,
+            ),
+          )
+        else if (view.loadingMore)
+          const SliverFillRemaining(child: TweetsSkeletonPage())
+        else
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: Center(
+              child: MediaFilterNotice(
+                hiddenCount: view.hiddenCount,
+                hasMore: view.feed.hasMore,
+                pausedByLimit: view.pausedByLimit,
+                onLoadMore: onLoadMore,
+              ),
+            ),
+          ),
+      ],
+    );
   }
 }
 

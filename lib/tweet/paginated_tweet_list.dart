@@ -6,6 +6,8 @@ import 'package:quax/group/feed_refresh_controller.dart';
 import 'package:quax/release_notes/release_notes_model.dart';
 import 'package:quax/release_notes/release_notes_banner.dart';
 import 'package:quax/tweet/conversation.dart';
+import 'package:quax/tweet/media_filter.dart';
+import 'package:quax/tweet/media_filter_widgets.dart';
 import 'package:quax/tweet/tweet_card_style.dart';
 import 'package:quax/tweet/tweet_skeleton.dart';
 import 'package:quax/ui/errors.dart';
@@ -34,6 +36,16 @@ class TweetFeedController {
   /// the search
   final ValueNotifier<PagingError?> partialError = ValueNotifier(null);
 
+  /// Whether the feed projects only chains with photos or GIFs (excluding video).
+  final ValueNotifier<bool> onlyMedia = ValueNotifier(false);
+  final ValueNotifier<int> hiddenCount = ValueNotifier(0);
+  final ValueNotifier<bool> pausedByLimit = ValueNotifier(false);
+  final ValueNotifier<bool> loadingMoreFiltered = ValueNotifier(false);
+
+  List<TweetChain> _rawItems = [];
+  String? _rawNextCursor;
+  bool _rawHasFetched = false;
+
   TweetFeedController() {
     _paging = CursorPagingController<String, TweetChain>(_fetch);
   }
@@ -44,12 +56,67 @@ class TweetFeedController {
 
   bool get hasFetched => controller.value.hasFetched;
 
+  bool get rawHasMore => _rawNextCursor != null;
+
+  bool get hasRawItems => _rawItems.isNotEmpty;
+
   List<TweetChain> get items => controller.items;
 
+  /// Toggles the local "Images only" projection without losing already-fetched raw posts.
+  void setOnlyMedia(bool enabled) {
+    if (onlyMedia.value == enabled) return;
+    onlyMedia.value = enabled;
+    pausedByLimit.value = false;
+    if (!_rawHasFetched) return;
+    final projected = enabled ? _rawItems.where(chainMatchesMediaFilter).toList() : List<TweetChain>.of(_rawItems);
+    hiddenCount.value = enabled ? _rawItems.length - projected.length : 0;
+    _paging.replaceFirstPage(projected, _rawNextCursor);
+  }
+
   Future<CursorPage<String, TweetChain>> _fetch(String? cursor) async {
+    if (cursor == null) {
+      _rawItems = [];
+      _rawNextCursor = null;
+      _rawHasFetched = false;
+      hiddenCount.value = 0;
+      pausedByLimit.value = false;
+    }
+    if (onlyMedia.value) {
+      final bounded = await fetchBoundedMediaPage(cursor: cursor, fetchPage: _loader!);
+      _rawItems.addAll(bounded.rawItems);
+      _rawNextCursor = bounded.nextCursor;
+      _rawHasFetched = true;
+      hiddenCount.value += bounded.hiddenCount;
+      pausedByLimit.value = bounded.pausedByLimit;
+      return (items: bounded.matchedItems, nextCursor: bounded.pausedByLimit ? null : bounded.nextCursor);
+    }
     final result = await _loader!(cursor);
     final next = result.nextCursor;
-    return (items: result.chains, nextCursor: _isLastPage(result.chains, next, cursor) ? null : next);
+    final resolvedNext = _isLastPage(result.chains, next, cursor) ? null : next;
+    _rawItems.addAll(result.chains);
+    _rawNextCursor = resolvedNext;
+    _rawHasFetched = true;
+    return (items: result.chains, nextCursor: resolvedNext);
+  }
+
+  /// Continues loading up to [maxAutoPagesPerLoad] more pages after filtering paused or emptied the view.
+  Future<void> resumeFilteredLoad() async {
+    final loader = _loader;
+    if (loader == null || !rawHasMore || loadingMoreFiltered.value) return;
+    loadingMoreFiltered.value = true;
+    pausedByLimit.value = false;
+    try {
+      final bounded = await fetchBoundedMediaPage(cursor: _rawNextCursor, fetchPage: loader);
+      _rawItems.addAll(bounded.rawItems);
+      _rawNextCursor = bounded.nextCursor;
+      hiddenCount.value += bounded.hiddenCount;
+      pausedByLimit.value = bounded.pausedByLimit;
+      _paging.appendPage(bounded.matchedItems, bounded.pausedByLimit ? null : bounded.nextCursor);
+    } catch (e, stackTrace) {
+      _paging.setError(e, stackTrace);
+    } finally {
+      loadingMoreFiltered.value = false;
+    }
   }
 
   // Pagination ends on an empty page, a missing/blank cursor, or a cursor that
@@ -66,9 +133,25 @@ class TweetFeedController {
     // Before the first page, the spinner only shows while hasNextPage is true.
     if (hasFetched) controller.value = controller.value.copyWith(hasNextPage: false);
     try {
-      final result = await _loader!(null);
-      final next = result.nextCursor;
-      _paging.replaceFirstPage(result.chains, _isLastPage(result.chains, next, null) ? null : next);
+      if (onlyMedia.value) {
+        final bounded = await fetchBoundedMediaPage(cursor: null, fetchPage: _loader!);
+        _rawItems = List<TweetChain>.of(bounded.rawItems);
+        _rawNextCursor = bounded.nextCursor;
+        _rawHasFetched = true;
+        hiddenCount.value = bounded.hiddenCount;
+        pausedByLimit.value = bounded.pausedByLimit;
+        _paging.replaceFirstPage(bounded.matchedItems, bounded.pausedByLimit ? null : bounded.nextCursor);
+      } else {
+        final result = await _loader!(null);
+        final next = result.nextCursor;
+        final resolvedNext = _isLastPage(result.chains, next, null) ? null : next;
+        _rawItems = List<TweetChain>.of(result.chains);
+        _rawNextCursor = resolvedNext;
+        _rawHasFetched = true;
+        hiddenCount.value = 0;
+        pausedByLimit.value = false;
+        _paging.replaceFirstPage(result.chains, resolvedNext);
+      }
       refreshError.value = null;
     } catch (e, stackTrace) {
       controller.value = controller.value.copyWith(hasNextPage: hadNextPage);
@@ -84,6 +167,10 @@ class TweetFeedController {
     _paging.dispose();
     refreshError.dispose();
     partialError.dispose();
+    onlyMedia.dispose();
+    hiddenCount.dispose();
+    pausedByLimit.dispose();
+    loadingMoreFiltered.dispose();
   }
 }
 
@@ -125,13 +212,31 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
 
   PagingController<int, TweetChain> get _controller => widget.feed.controller;
 
+  void _attachFeed(TweetFeedController feed) {
+    feed.controller.addListener(_onControllerChanged);
+    feed.refreshError.addListener(_onControllerChanged);
+    feed.partialError.addListener(_onControllerChanged);
+    feed.onlyMedia.addListener(_onControllerChanged);
+    feed.hiddenCount.addListener(_onControllerChanged);
+    feed.pausedByLimit.addListener(_onControllerChanged);
+    feed.loadingMoreFiltered.addListener(_onControllerChanged);
+  }
+
+  void _detachFeed(TweetFeedController feed) {
+    feed.controller.removeListener(_onControllerChanged);
+    feed.refreshError.removeListener(_onControllerChanged);
+    feed.partialError.removeListener(_onControllerChanged);
+    feed.onlyMedia.removeListener(_onControllerChanged);
+    feed.hiddenCount.removeListener(_onControllerChanged);
+    feed.pausedByLimit.removeListener(_onControllerChanged);
+    feed.loadingMoreFiltered.removeListener(_onControllerChanged);
+  }
+
   @override
   void initState() {
     super.initState();
     widget.feed.loader = widget.loadPage;
-    _controller.addListener(_onControllerChanged);
-    widget.feed.refreshError.addListener(_onControllerChanged);
-    widget.feed.partialError.addListener(_onControllerChanged);
+    _attachFeed(widget.feed);
   }
 
   @override
@@ -159,20 +264,14 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
     super.didUpdateWidget(oldWidget);
     widget.feed.loader = widget.loadPage;
     if (!identical(oldWidget.feed, widget.feed)) {
-      oldWidget.feed.controller.removeListener(_onControllerChanged);
-      oldWidget.feed.refreshError.removeListener(_onControllerChanged);
-      oldWidget.feed.partialError.removeListener(_onControllerChanged);
-      _controller.addListener(_onControllerChanged);
-      widget.feed.refreshError.addListener(_onControllerChanged);
-      widget.feed.partialError.addListener(_onControllerChanged);
+      _detachFeed(oldWidget.feed);
+      _attachFeed(widget.feed);
     }
   }
 
   @override
   void dispose() {
-    _controller.removeListener(_onControllerChanged);
-    widget.feed.refreshError.removeListener(_onControllerChanged);
-    widget.feed.partialError.removeListener(_onControllerChanged);
+    _detachFeed(widget.feed);
     _refreshController?.unregister(_showRefresh);
     super.dispose();
   }
@@ -236,18 +335,60 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
     return _wrapWithRefresh(list);
   }
 
-  Widget _scrollView(PagingState<int, TweetChain> state, NextPageCallback fetchNextPage) => CustomScrollView(
-    slivers: [
-      SliverToBoxAdapter(
-        child: _errorAbove(widget.feed.refreshError.value ?? widget.feed.partialError.value, _showRefresh),
-      ),
-      SliverToBoxAdapter(child: _releaseNotes()),
-      SliverPadding(
-        padding: EdgeInsets.only(top: 4, bottom: MediaQuery.paddingOf(context).bottom),
-        sliver: _pagedList(state, fetchNextPage),
-      ),
-    ],
-  );
+  Widget _scrollView(PagingState<int, TweetChain> state, NextPageCallback fetchNextPage) {
+    final feed = widget.feed;
+    final showPausedFooter =
+        feed.onlyMedia.value &&
+        feed.pausedByLimit.value &&
+        feed.rawHasMore &&
+        feed.items.isNotEmpty &&
+        !feed.loadingMoreFiltered.value;
+    return CustomScrollView(
+      slivers: [
+        SliverToBoxAdapter(
+          child: _errorAbove(feed.refreshError.value ?? feed.partialError.value, _showRefresh),
+        ),
+        SliverToBoxAdapter(child: _releaseNotes()),
+        SliverPadding(
+          padding: EdgeInsets.only(top: 4, bottom: showPausedFooter ? 0 : MediaQuery.paddingOf(context).bottom),
+          sliver: _pagedList(state, fetchNextPage),
+        ),
+        if (feed.loadingMoreFiltered.value)
+          SliverPadding(
+            padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom),
+            sliver: const SliverToBoxAdapter(child: Column(children: [TweetSeparator(), NextTweetsSkeleton()])),
+          ),
+        if (showPausedFooter)
+          SliverPadding(
+            padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom),
+            sliver: SliverToBoxAdapter(
+              child: MediaFilterNotice(
+                hiddenCount: feed.hiddenCount.value,
+                hasMore: feed.rawHasMore,
+                pausedByLimit: feed.pausedByLimit.value,
+                onLoadMore: feed.resumeFilteredLoad,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _emptyWidget() {
+    final feed = widget.feed;
+    if (feed.onlyMedia.value && (feed.hasRawItems || feed.pausedByLimit.value)) {
+      if (feed.loadingMoreFiltered.value) return const TweetsSkeletonPage();
+      return Center(
+        child: MediaFilterNotice(
+          hiddenCount: feed.hiddenCount.value,
+          hasMore: feed.rawHasMore,
+          pausedByLimit: feed.pausedByLimit.value,
+          onLoadMore: feed.resumeFilteredLoad,
+        ),
+      );
+    }
+    return Center(child: Text(widget.emptyMessage));
+  }
 
   Widget _pagedList(PagingState<int, TweetChain> state, NextPageCallback fetchNextPage) =>
       PagedSliverList<int, TweetChain>.separated(
@@ -262,7 +403,7 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
           firstPageErrorPrefix: widget.firstPageErrorPrefix,
           newPageErrorPrefix: widget.newPageErrorPrefix,
           onRetry: fetchNextPage,
-          empty: Center(child: Text(widget.emptyMessage)),
+          empty: _emptyWidget(),
         ),
       );
 }

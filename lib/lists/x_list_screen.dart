@@ -1,8 +1,12 @@
+import 'package:flutter_triple/flutter_triple.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:pref/pref.dart';
 import 'package:quax/client/client.dart';
 import 'package:quax/generated/l10n.dart';
 import 'package:quax/lists/_header.dart';
 import 'package:quax/lists/x_list_model.dart';
+import 'package:quax/tweet/media_filter.dart';
+import 'package:quax/tweet/media_filter_widgets.dart';
 import 'package:quax/tweet/paginated_tweet_list.dart';
 import 'package:quax/tweet/timeline_pagination.dart';
 import 'package:quax/tweet/tweet_context_scope.dart';
@@ -47,10 +51,18 @@ class _XListBody extends StatefulWidget {
 
 class _XListBodyState extends State<_XListBody> {
   late final _tweets = TimelinePagination((cursor) => Twitter.getListTweets(widget.loaded.list.id, cursor: cursor));
+  late final OnlyMediaStore _onlyMedia;
+  late final Disposer _stopObservingOnlyMedia;
 
   @override
   void initState() {
     super.initState();
+    _onlyMedia = OnlyMediaStore(
+      prefs: PrefService.of(context, listen: false),
+      key: listOnlyMediaKey(widget.loaded.list.id),
+    );
+    _tweets.feed.setOnlyMedia(_onlyMedia.state);
+    _stopObservingOnlyMedia = _onlyMedia.observer(onState: _tweets.feed.setOnlyMedia);
     if (widget.showMembers) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) openListMembers(context, widget.loaded);
@@ -60,6 +72,8 @@ class _XListBodyState extends State<_XListBody> {
 
   @override
   void dispose() {
+    _stopObservingOnlyMedia();
+    _onlyMedia.destroy();
     _tweets.dispose();
     super.dispose();
   }
@@ -69,7 +83,17 @@ class _XListBodyState extends State<_XListBody> {
     final list = widget.loaded.list;
     return NestedScrollView(
       headerSliverBuilder: (context, innerBoxIsScrolled) => [
-        BannerAppBar(name: list.name, bannerUrl: list.bannerUrl, innerBoxIsScrolled: innerBoxIsScrolled),
+        BannerAppBar(
+          name: list.name,
+          bannerUrl: list.bannerUrl,
+          innerBoxIsScrolled: innerBoxIsScrolled,
+          actions: [
+            Padding(
+              padding: const EdgeInsetsDirectional.only(end: 8),
+              child: OnlyMediaToggleButton(store: _onlyMedia),
+            ),
+          ],
+        ),
         SliverToBoxAdapter(child: XListHeader(loaded: widget.loaded)),
       ],
       body: TweetContextScope(

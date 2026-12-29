@@ -1,8 +1,11 @@
 import 'dart:async';
 
+import 'package:flutter_triple/flutter_triple.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
 import 'package:quax/client/accounts.dart';
 import 'package:quax/client/client.dart';
+import 'package:quax/tweet/media_filter.dart';
 import 'package:quax/tweet/paginated_tweet_list.dart';
 import 'package:quax/tweet/tweet_context_scope.dart';
 import 'package:quax/user.dart';
@@ -24,6 +27,8 @@ class _ForYouTweetsState extends State<ForYouTweets> with AutomaticKeepAliveClie
   static const int pageSize = 20;
   int loadTweetsCounter = 0;
   late final StreamSubscription<void> _accountsChanges;
+  OnlyMediaStore? _onlyMediaStore;
+  Disposer? _stopObservingOnlyMedia;
 
   @override
   bool get wantKeepAlive => true;
@@ -35,7 +40,22 @@ class _ForYouTweetsState extends State<ForYouTweets> with AutomaticKeepAliveClie
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final store = context.read<OnlyMediaStore?>();
+    if (!identical(store, _onlyMediaStore)) {
+      _stopObservingOnlyMedia?.call();
+      _onlyMediaStore = store;
+      if (store != null) {
+        widget.feed.setOnlyMedia(store.state);
+        _stopObservingOnlyMedia = store.observer(onState: widget.feed.setOnlyMedia);
+      }
+    }
+  }
+
+  @override
   void dispose() {
+    _stopObservingOnlyMedia?.call();
     _accountsChanges.cancel();
     super.dispose();
   }

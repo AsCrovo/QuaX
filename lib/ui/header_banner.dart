@@ -10,8 +10,15 @@ class BannerAppBar extends StatelessWidget {
   final String name;
   final String? bannerUrl;
   final bool innerBoxIsScrolled;
+  final List<Widget>? actions;
 
-  const BannerAppBar({super.key, required this.name, required this.bannerUrl, required this.innerBoxIsScrolled});
+  const BannerAppBar({
+    super.key,
+    required this.name,
+    required this.bannerUrl,
+    required this.innerBoxIsScrolled,
+    this.actions,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -22,6 +29,7 @@ class BannerAppBar extends StatelessWidget {
         expandedHeight: bannerHeight,
         forceElevated: innerBoxIsScrolled,
         title: constraints.scrollOffset > bannerHeight - kToolbarHeight ? Text(name) : null,
+        actions: actions,
         flexibleSpace: url == null
             ? null
             : FlexibleSpaceBar(

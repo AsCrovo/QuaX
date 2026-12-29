@@ -420,6 +420,18 @@
   },
   "image_quality": "Image quality",
   "@image_quality": {},
+  "images_only": "Images only",
+  "@images_only": {
+    "description": "Filter toggle that keeps only posts containing photos or GIFs"
+  },
+  "images_only_hidden_count": "{count, plural, one{1 post without images hidden} other{{count} posts without images hidden}}",
+  "@images_only_hidden_count": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "import": "Import",
   "@import": {},
   "import_another_account": "Another account",
@@ -541,6 +553,8 @@
   "@load_media_manually": {},
   "load_media_manually_description": "Photos and videos won't load until you tap them, to save mobile data.",
   "@load_media_manually_description": {},
+  "load_more_older_posts": "Load more older posts",
+  "@load_more_older_posts": {},
   "log_in_again": "Log in again",
   "@log_in_again": {},
   "log_out": "Log out",
@@ -660,6 +674,8 @@
   "@no_members_yet": {},
   "no_photos": "No photos",
   "@no_photos": {},
+  "no_posts_with_images": "No posts with images found",
+  "@no_posts_with_images": {},
   "no_results": "No results",
   "@no_results": {},
   "no_results_for": "No results for:",

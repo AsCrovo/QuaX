@@ -9,6 +9,7 @@ import 'package:quax/group/feed_chunk.dart';
 import 'package:quax/group/feed_chunk_page.dart';
 import 'package:quax/group/shown_feed.dart';
 import 'package:quax/subscriptions/refreshed_profiles.dart';
+import 'package:quax/tweet/media_filter.dart';
 import 'package:quax/user.dart';
 
 /// What a view of a feed shows: its list, and the loading or the error at the bottom of the list.
@@ -20,7 +21,25 @@ class ShownFeedView {
   /// Whether the list holds posts of accounts the feed does not follow, until the next rebuild.
   final bool hasUnrelatedPosts;
 
-  const ShownFeedView(this.feed, {this.loadingMore = false, this.bottomError, this.hasUnrelatedPosts = false});
+  /// Whether the view keeps only posts with photos or GIFs (excluding video).
+  final bool onlyMedia;
+
+  /// Whether the last [ShownFeedModel.loadMore] stopped at [maxAutoPagesPerLoad] without finding a visible post.
+  final bool pausedByLimit;
+
+  const ShownFeedView(
+    this.feed, {
+    this.loadingMore = false,
+    this.bottomError,
+    this.hasUnrelatedPosts = false,
+    this.onlyMedia = false,
+    this.pausedByLimit = false,
+  });
+
+  List<TweetChain> get visiblePosts =>
+      onlyMedia ? feed.shown.where(chainMatchesMediaFilter).toList() : feed.shown;
+
+  int get hiddenCount => onlyMedia ? feed.shown.length - visiblePosts.length : 0;
 }
 
 /// The list of one view of a feed: built from the cache, rebuilt on demand, and going down page by page.
@@ -69,6 +88,7 @@ class ShownFeedModel extends Store<ShownFeedView> {
           feed.rebuild(cached),
           loadingMore: state.loadingMore,
           hasUnrelatedPosts: unrelated.isNotEmpty,
+          onlyMedia: state.onlyMedia,
         ),
       );
     } finally {
@@ -88,21 +108,44 @@ class ShownFeedModel extends Store<ShownFeedView> {
     if (feed.shown.isEmpty) unawaited(rebuild());
   }
 
-  /// Loads next pages until one shows a post, or no chunk has pages left.
+  /// Updates the local "Images only" projection without touching cached chunks.
+  void setOnlyMedia(bool enabled) {
+    if (state.onlyMedia == enabled) return;
+    update(
+      ShownFeedView(
+        feed,
+        loadingMore: state.loadingMore,
+        bottomError: state.bottomError,
+        hasUnrelatedPosts: state.hasUnrelatedPosts,
+        onlyMedia: enabled,
+      ),
+    );
+  }
+
+  /// Loads next pages until one shows a visible post, the auto-fetch cap is reached, or no chunk has pages left.
   Future<void> loadMore() async {
     if (state.loadingMore || !feed.hasMore) return;
-    _setBottom(loadingMore: true);
-    final shownBefore = feed.shown.length;
+    _setBottom(loadingMore: true, pausedByLimit: false);
+    final visibleBefore = state.visiblePosts.length;
+    var pagesLoaded = 0;
     Object? error;
     try {
-      // A page that only brings held posts does not end the loading
-      while (!_destroyed && feed.hasMore && feed.shown.length == shownBefore) {
+      while (!_destroyed &&
+          feed.hasMore &&
+          state.visiblePosts.length == visibleBefore &&
+          pagesLoaded < maxAutoPagesPerLoad) {
         await _loadNextPage();
+        pagesLoaded++;
       }
     } catch (failure) {
       error = failure;
     }
-    if (!_destroyed) _setBottom(bottomError: error);
+    final paused =
+        error == null &&
+        feed.hasMore &&
+        state.visiblePosts.length == visibleBefore &&
+        pagesLoaded >= maxAutoPagesPerLoad;
+    if (!_destroyed) _setBottom(bottomError: error, pausedByLimit: paused);
   }
 
   Future<void> _loadNextPage() async {
@@ -143,15 +186,19 @@ class ShownFeedModel extends Store<ShownFeedView> {
       loadingMore: state.loadingMore,
       bottomError: state.bottomError,
       hasUnrelatedPosts: hasUnrelatedPosts ?? state.hasUnrelatedPosts,
+      onlyMedia: state.onlyMedia,
+      pausedByLimit: state.pausedByLimit,
     ),
   );
 
-  void _setBottom({bool loadingMore = false, Object? bottomError}) => update(
+  void _setBottom({bool loadingMore = false, Object? bottomError, bool pausedByLimit = false}) => update(
     ShownFeedView(
       feed,
       loadingMore: loadingMore,
       bottomError: bottomError,
       hasUnrelatedPosts: state.hasUnrelatedPosts,
+      onlyMedia: state.onlyMedia,
+      pausedByLimit: pausedByLimit,
     ),
   );
 

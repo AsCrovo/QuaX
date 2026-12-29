@@ -13,7 +13,9 @@ import 'package:quax/group/feed_chunk.dart';
 import 'package:quax/group/feed_tweet_list.dart';
 import 'package:quax/group/refresh/shown_feed_id.dart';
 import 'package:quax/group/shown_feed_model.dart';
+import 'package:flutter_triple/flutter_triple.dart';
 import 'package:quax/subscriptions/users_model.dart';
+import 'package:quax/tweet/media_filter.dart';
 import 'package:quax/tweet/tweet_context_scope.dart';
 import 'package:quax/tweet/tweet_skeleton.dart';
 import 'package:quax/ui/errors.dart';
@@ -36,6 +38,8 @@ class SubscriptionGroupFeed extends StatefulWidget {
 
 class _SubscriptionGroupFeedState extends State<SubscriptionGroupFeed> {
   late final ShownFeedModel _model;
+  OnlyMediaStore? _onlyMediaStore;
+  Disposer? _stopObservingOnlyMedia;
   String? _position;
   bool _ready = false;
 
@@ -53,6 +57,26 @@ class _SubscriptionGroupFeedState extends State<SubscriptionGroupFeed> {
     // The list kept by the page may come from before an edit
     _model.withChunks(widget.chunks);
     _readPosition();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final store = context.read<OnlyMediaStore?>();
+    if (!identical(store, _onlyMediaStore)) {
+      _stopObservingOnlyMedia?.call();
+      _onlyMediaStore = store;
+      if (store != null) {
+        _model.setOnlyMedia(store.state);
+        _stopObservingOnlyMedia = store.observer(onState: _model.setOnlyMedia);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _stopObservingOnlyMedia?.call();
+    super.dispose();
   }
 
   Future<void> _readPosition() async {

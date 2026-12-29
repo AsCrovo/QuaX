@@ -13,6 +13,7 @@ import 'package:quax/home/_feed_picker.dart';
 import 'package:quax/home/_for_you.dart';
 import 'package:quax/home/home_feeds.dart';
 import 'package:quax/subscriptions/users_model.dart';
+import 'package:quax/tweet/media_filter.dart';
 import 'package:quax/tweet/paginated_tweet_list.dart';
 
 class FeedScreen extends StatefulWidget {
@@ -69,10 +70,12 @@ class _FeedScreenState extends State<FeedScreen> {
   Widget _feed(BuildContext context, List<HomeFeed> feeds, HomeFeed shown) {
     final id = shown.id;
     final groupId = id ?? followingFeedId;
+    final onlyMediaKey = id ?? forYouOnlyMediaKey;
     return GroupFeedShell(
-      key: ValueKey(groupId),
+      key: ValueKey(onlyMediaKey),
       scrollController: widget.scrollController,
       groupId: groupId,
+      onlyMediaKey: onlyMediaKey,
       titleBuilder: (_) =>
           FeedPicker(feeds: feeds, shown: shown, onPicked: (feed) => _shownFeed.showInMainFeed(feed.id)),
       actionsBuilder: (context) =>

@@ -1,11 +1,14 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_triple/flutter_triple.dart';
+import 'package:provider/provider.dart';
 import 'package:quax/database/entities.dart';
 import 'package:quax/generated/l10n.dart';
 import 'package:quax/group/group_model.dart';
+import 'package:quax/tweet/media_filter.dart';
 import 'package:quax/ui/list_sheet.dart';
 
 void showFeedSettings(BuildContext context, GroupModel model) {
+  final onlyMedia = context.read<OnlyMediaStore?>();
   showListSheet<void>(context, (context) {
     return ListSheet(
       title: L10n.of(context).filters,
@@ -18,6 +21,17 @@ void showFeedSettings(BuildContext context, GroupModel model) {
             style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
           ),
         ),
+        if (onlyMedia != null)
+          ScopedBuilder<OnlyMediaStore, bool>(
+            store: onlyMedia,
+            onState: (_, enabled) => SwitchListTile(
+              title: Text(L10n.of(context).images_only),
+              value: enabled,
+              onChanged: (value) async {
+                await onlyMedia.setEnabled(value);
+              },
+            ),
+          ),
         ScopedBuilder<GroupModel, SubscriptionGroupGet>(
           store: model,
           onState: (_, state) {

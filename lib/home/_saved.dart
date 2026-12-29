@@ -17,6 +17,7 @@ import 'package:quax/saved/liked_tweet_model.dart';
 import 'package:quax/saved/saved_tab_order.dart';
 import 'package:quax/saved/saved_tweet_folder_model.dart';
 import 'package:quax/saved/saved_tweet_model.dart';
+import 'package:quax/tweet/media_filter.dart';
 import 'package:quax/tweet/tweet.dart';
 import 'package:quax/tweet/tweet_skeleton.dart';
 import 'package:quax/ui/errors.dart';
@@ -38,6 +39,7 @@ class SavedScreen extends StatefulWidget {
 class _SavedScreenState extends State<SavedScreen> with AutomaticKeepAliveClientMixin<SavedScreen> {
   // Selected folder filter: savedTabAll, savedTabUnfiled, or a folder id.
   String _filter = savedTabAll;
+  late final OnlyMediaStore _onlyMedia;
 
   @override
   bool get wantKeepAlive => true;
@@ -46,9 +48,16 @@ class _SavedScreenState extends State<SavedScreen> with AutomaticKeepAliveClient
   void initState() {
     super.initState();
 
+    _onlyMedia = OnlyMediaStore(prefs: PrefService.of(context, listen: false), key: savedOnlyMediaKey);
     context.read<SavedTweetModel>().listSavedTweets();
     context.read<SavedTweetFolderModel>().listFolders();
     context.read<LikedTweetModel>().listLikedTweets();
+  }
+
+  @override
+  void dispose() {
+    _onlyMedia.destroy();
+    super.dispose();
   }
 
   // If the selected tab is no longer reachable (folder deleted elsewhere, or its
@@ -79,22 +88,35 @@ class _SavedScreenState extends State<SavedScreen> with AutomaticKeepAliveClient
     }
   }
 
-  Widget _buildEmptyState() {
+  Widget _buildEmptyState({required bool onlyMedia}) {
     return LayoutBuilder(
       builder: (context, constraints) => SingleChildScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
         child: ConstrainedBox(
           constraints: BoxConstraints(minHeight: constraints.maxHeight),
           child: Center(
-            child: Text(switch (_filter) {
-              savedTabAll => L10n.of(context).you_have_not_saved_any_tweets_yet,
-              savedTabFavorites => L10n.of(context).no_liked_posts_yet,
-              _ => L10n.of(context).folder_is_empty,
-            }),
+            child: Text(
+              onlyMedia
+                  ? L10n.of(context).no_posts_with_images
+                  : switch (_filter) {
+                      savedTabAll => L10n.of(context).you_have_not_saved_any_tweets_yet,
+                      savedTabFavorites => L10n.of(context).no_liked_posts_yet,
+                      _ => L10n.of(context).folder_is_empty,
+                    },
+            ),
           ),
         ),
       ),
     );
+  }
+
+  bool _contentMatchesMedia(String? content) {
+    if (content == null) return false;
+    try {
+      return tweetMatchesMediaFilter(TweetWithCard.fromJson(jsonDecode(content)));
+    } catch (_) {
+      return false;
+    }
   }
 
   List<SavedTweet> _applyFilter(List<SavedTweet> tweets) {
@@ -118,17 +140,10 @@ class _SavedScreenState extends State<SavedScreen> with AutomaticKeepAliveClient
     return ScopedBuilder<SavedTweetFolderModel, List<SavedTweetFolder>>(
       store: context.read<SavedTweetFolderModel>(),
       onState: (context, folders) {
-        // Reconcile before the empty check, otherwise deleting the last folder would
-        // leave `_filter` stranded on a now-deleted id (the strip returns early).
+        // Reconcile before building chips so deleting the last folder falls back to "All".
         _reconcileFilter(folders, showUnfiled: showUnfiled, showFavorites: showFavorites);
 
-        // With no folders, only show the strip when the Favorites tab is available to
-        // switch to — otherwise there is nothing to switch between (just "All").
-        if (folders.isEmpty && !showFavorites) {
-          return const SizedBox.shrink();
-        }
-
-        var chips = <Widget>[];
+        var chips = <Widget>[_onlyMediaChip()];
         for (var token in orderedSavedTabs(folders, storedOrder)) {
           if (token == savedTabAll) {
             if (showAll) chips.add(_folderChip(label: L10n.of(context).all, value: savedTabAll));
@@ -153,6 +168,26 @@ class _SavedScreenState extends State<SavedScreen> with AutomaticKeepAliveClient
       },
     );
   }
+
+  Widget _onlyMediaChip() => ScopedBuilder<OnlyMediaStore, bool>(
+    store: _onlyMedia,
+    onState: (context, enabled) => Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: Theme(
+        data: Theme.of(context).copyWith(
+          splashFactory: NoSplash.splashFactory,
+          splashColor: Colors.transparent,
+          highlightColor: Colors.transparent,
+        ),
+        child: FilterChip(
+          avatar: Icon(enabled ? Icons.photo_library : Icons.photo_library_outlined, size: 18),
+          label: Text(L10n.of(context).images_only),
+          selected: enabled,
+          onSelected: (value) => _onlyMedia.setEnabled(value),
+        ),
+      ),
+    ),
+  );
 
   Widget _folderChip({required String label, required String value}) {
     var isFolder = value != savedTabAll && value != savedTabUnfiled;
@@ -263,22 +298,26 @@ class _SavedScreenState extends State<SavedScreen> with AutomaticKeepAliveClient
       onRetry: onRetry,
     ),
     onLoading: (_) => const TweetsSkeletonPage(),
-    onState: (context, posts) {
-      final tiles = tilesOf(posts);
-      return RefreshIndicator(
-        onRefresh: _refresh,
-        child: tiles.isEmpty
-            ? _buildEmptyState()
-            : ListView.separated(
-                controller: widget.scrollController,
-                physics: const AlwaysScrollableScrollPhysics(),
-                padding: EdgeInsets.only(top: 4, bottom: MediaQuery.paddingOf(context).bottom),
-                itemCount: tiles.length,
-                separatorBuilder: (_, _) => const TweetSeparator(),
-                itemBuilder: (_, index) => SavedTweetTile(id: tiles[index].id, content: tiles[index].content),
-              ),
-      );
-    },
+    onState: (context, posts) => ScopedBuilder<OnlyMediaStore, bool>(
+      store: _onlyMedia,
+      onState: (context, onlyMedia) {
+        final rawTiles = tilesOf(posts);
+        final tiles = onlyMedia ? rawTiles.where((tile) => _contentMatchesMedia(tile.content)).toList() : rawTiles;
+        return RefreshIndicator(
+          onRefresh: _refresh,
+          child: tiles.isEmpty
+              ? _buildEmptyState(onlyMedia: onlyMedia)
+              : ListView.separated(
+                  controller: widget.scrollController,
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  padding: EdgeInsets.only(top: 4, bottom: MediaQuery.paddingOf(context).bottom),
+                  itemCount: tiles.length,
+                  separatorBuilder: (_, _) => const TweetSeparator(),
+                  itemBuilder: (_, index) => SavedTweetTile(id: tiles[index].id, content: tiles[index].content),
+                ),
+        );
+      },
+    ),
   );
 
   @override

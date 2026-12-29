@@ -1,5 +1,7 @@
 import 'package:extended_nested_scroll_view/extended_nested_scroll_view.dart';
+import 'package:flutter_triple/flutter_triple.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:pref/pref.dart';
 import 'package:quax/client/client.dart';
 import 'package:quax/community/_about.dart';
 import 'package:quax/community/_header.dart';
@@ -7,6 +9,8 @@ import 'package:quax/community/community.dart';
 import 'package:quax/community/community_model.dart';
 import 'package:quax/constants.dart';
 import 'package:quax/generated/l10n.dart';
+import 'package:quax/tweet/media_filter.dart';
+import 'package:quax/tweet/media_filter_widgets.dart';
 import 'package:quax/tweet/paginated_tweet_list.dart';
 import 'package:quax/tweet/timeline_pagination.dart';
 import 'package:quax/tweet/tweet_context_scope.dart';
@@ -54,9 +58,24 @@ class _CommunityBody extends StatefulWidget {
 
 class _CommunityBodyState extends State<_CommunityBody> {
   late final _top = TimelinePagination((cursor) => Twitter.getCommunityTweets(widget.community.id, cursor: cursor));
+  late final OnlyMediaStore _onlyMedia;
+  late final Disposer _stopObservingOnlyMedia;
+
+  @override
+  void initState() {
+    super.initState();
+    _onlyMedia = OnlyMediaStore(
+      prefs: PrefService.of(context, listen: false),
+      key: communityOnlyMediaKey(widget.community.id),
+    );
+    _top.feed.setOnlyMedia(_onlyMedia.state);
+    _stopObservingOnlyMedia = _onlyMedia.observer(onState: _top.feed.setOnlyMedia);
+  }
 
   @override
   void dispose() {
+    _stopObservingOnlyMedia();
+    _onlyMedia.destroy();
     _top.dispose();
     super.dispose();
   }
@@ -71,7 +90,17 @@ class _CommunityBodyState extends State<_CommunityBody> {
       child: ExtendedNestedScrollView(
         onlyOneScrollInBody: true,
         headerSliverBuilder: (context, innerBoxIsScrolled) => [
-          BannerAppBar(name: community.name, bannerUrl: community.bannerUrl, innerBoxIsScrolled: innerBoxIsScrolled),
+          BannerAppBar(
+            name: community.name,
+            bannerUrl: community.bannerUrl,
+            innerBoxIsScrolled: innerBoxIsScrolled,
+            actions: [
+              Padding(
+                padding: const EdgeInsetsDirectional.only(end: 8),
+                child: OnlyMediaToggleButton(store: _onlyMedia),
+              ),
+            ],
+          ),
           SliverToBoxAdapter(child: CommunityHeader(community: community)),
           SliverPersistentHeader(pinned: true, delegate: _TabBarHeader(_tabBar(context))),
         ],

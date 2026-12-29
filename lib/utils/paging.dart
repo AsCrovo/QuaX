@@ -82,6 +82,20 @@ class CursorPagingController<C, T> {
     );
   }
 
+  /// Appends a page loaded outside `fetchNextPage` (such as resuming a paused filter batch).
+  void appendPage(List<T> items, C? nextCursor) {
+    _setNextCursor(nextCursor);
+    final current = pagingController.value;
+    final nextKey = current.keys.isEmpty ? 0 : current.keys.last + 1;
+    pagingController.value = current.copyWith(
+      pages: [...current.pages, items],
+      keys: [...current.keys, nextKey],
+      hasNextPage: nextCursor != null,
+      error: null,
+      isLoading: false,
+    );
+  }
+
   /// Surfaces an error while keeping any already-loaded items visible.
   void setError(Object error, StackTrace stackTrace) {
     pagingController.value = pagingController.value.copyWith(error: PagingError(error, stackTrace));

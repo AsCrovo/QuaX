@@ -10,12 +10,15 @@ import 'package:quax/group/feed_scroll_controller.dart';
 import 'package:quax/group/group_model.dart';
 import 'package:quax/group/shown_feed_model.dart';
 import 'package:quax/subscriptions/users_model.dart';
+import 'package:quax/tweet/media_filter.dart';
+import 'package:quax/tweet/media_filter_widgets.dart';
 import 'package:quax/ui/pills.dart';
 import 'package:quax/ui/system_bar_fade.dart';
 
 class GroupFeedShell extends StatefulWidget {
   final FeedScrollController scrollController;
   final String groupId;
+  final String? onlyMediaKey;
   final WidgetBuilder titleBuilder;
   final WidgetBuilder bodyBuilder;
   final List<Widget> Function(BuildContext) actionsBuilder;
@@ -24,6 +27,7 @@ class GroupFeedShell extends StatefulWidget {
     super.key,
     required this.scrollController,
     required this.groupId,
+    this.onlyMediaKey,
     required this.titleBuilder,
     required this.bodyBuilder,
     required this.actionsBuilder,
@@ -35,6 +39,7 @@ class GroupFeedShell extends StatefulWidget {
 
 class _GroupFeedShellState extends State<GroupFeedShell> with AutomaticKeepAliveClientMixin<GroupFeedShell> {
   late final GroupModel _groupModel;
+  late final OnlyMediaStore _onlyMediaStore;
   final FeedRefreshController _feedRefreshController = FeedRefreshController();
   final ShownFeedHolder _shownFeed = ShownFeedHolder();
   // Cached refs captured in didChangeDependencies — accessing the InheritedWidget
@@ -52,6 +57,10 @@ class _GroupFeedShellState extends State<GroupFeedShell> with AutomaticKeepAlive
   void initState() {
     super.initState();
     _groupModel = GroupModel(widget.groupId)..loadGroup();
+    _onlyMediaStore = OnlyMediaStore(
+      prefs: PrefService.of(context, listen: false),
+      key: widget.onlyMediaKey ?? widget.groupId,
+    );
   }
 
   @override
@@ -79,6 +88,7 @@ class _GroupFeedShellState extends State<GroupFeedShell> with AutomaticKeepAlive
   void dispose() {
     _subscriptionsModel?.removeReloadListener(_callbackKey);
     _groupsModel?.removeReloadListener(_callbackKey);
+    _onlyMediaStore.destroy();
     _shownFeed.dispose();
     super.dispose();
   }
@@ -93,6 +103,7 @@ class _GroupFeedShellState extends State<GroupFeedShell> with AutomaticKeepAlive
           providers: [
             Provider<FeedRefreshController>.value(value: _feedRefreshController),
             Provider<ShownFeedHolder>.value(value: _shownFeed),
+            Provider<OnlyMediaStore>.value(value: _onlyMediaStore),
             InheritedProvider<FeedScrollController>.value(value: widget.scrollController),
           ],
           child: StatusBarCover(
@@ -128,8 +139,10 @@ List<Widget> defaultGroupActions(
   required GroupModel model,
   FeedScrollController? scrollToTopController,
   bool showMore = true,
+  bool showOnlyMedia = true,
 }) {
   return [
+    if (showOnlyMedia) const OnlyMediaToggleButton(),
     if (showMore)
       DiscButton(
         icon: Icons.more_horiz,
