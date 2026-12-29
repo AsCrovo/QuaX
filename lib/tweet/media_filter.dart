@@ -356,8 +356,9 @@ MutedReposts readMutedReposts(BasePrefService prefs) {
   return MutedReposts.empty;
 }
 
-Future<void> saveMutedReposts(BasePrefService prefs, MutedReposts muted) =>
-    prefs.set<String>(optionMutedRepostUsers, jsonEncode(muted.toJson()));
+Future<void> saveMutedReposts(BasePrefService prefs, MutedReposts muted) async {
+  await prefs.set<String>(optionMutedRepostUsers, jsonEncode(muted.toJson()));
+}
 
 /// Reactive per-feed "Images only" toggle backed by [BasePrefService].
 class OnlyMediaStore extends Store<bool> {
