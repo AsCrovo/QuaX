@@ -541,9 +541,11 @@ void main() {
       dismissed = 0;
       state.value = (count: 4, batchId: 2);
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 16));
       await tester.pump(const Duration(seconds: 3));
       state.value = (count: 6, batchId: 3);
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 16));
       await tester.pump(const Duration(seconds: 3));
       expect(dismissed, 0, reason: 'Incrementing batchId should reset the 5s countdown');
       await tester.pump(const Duration(seconds: 2));
