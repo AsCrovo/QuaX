@@ -1,5 +1,14 @@
 [
   {
+    "version": "5.0.4",
+    "notes": [
+      "Added auto-hide timeout setting for the new posts pill (default 5 s; supports Never / 3 s / 5 s / 8 s / 10 s / 15 s) in Settings > Posts right under Keep reading position on refresh and as a compact entry in the feed filter sheet",
+      "Auto-hide countdown is driven by AnimationController with a smooth fade-out (no bare timers), resetting only on new refresh batches or timeout changes",
+      "New posts pill count now updates in real time as you scroll upward and is strictly non-increasing: each newly arrived post is permanently marked seen once it reaches the viewport and never rebounds when scrolling back down",
+      "Hides the new posts pill immediately when the remaining unseen count reaches 0 or when returning to the top of Groups, Following, For you, Lists, Communities, or Profile timelines"
+    ]
+  },
+  {
     "version": "5.0.3",
     "notes": [
       "Added Keep reading position on refresh option (enabled by default; disable to restore jumping to the latest posts on refresh) in Settings > Posts next to Keep the feed position and in the feed filter sheet",

@@ -6,10 +6,20 @@ import 'package:quax/ui/list_sheet.dart';
 class ChoicePref<T> extends StatelessWidget {
   final String title;
   final String? subtitle;
+  final Widget? leading;
   final String pref;
+  final T? fallbackValue;
   final Map<T, String> choices;
 
-  const ChoicePref({super.key, required this.title, this.subtitle, required this.pref, required this.choices});
+  const ChoicePref({
+    super.key,
+    required this.title,
+    this.subtitle,
+    this.leading,
+    required this.pref,
+    this.fallbackValue,
+    required this.choices,
+  });
 
   Future<void> _pick(BuildContext context, T? current) async {
     final prefs = PrefService.of(context, listen: false);
@@ -22,9 +32,10 @@ class ChoicePref<T> extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final T? current = PrefService.of(context).get(pref);
+    final T? current = PrefService.of(context).get<T>(pref) ?? fallbackValue;
     final subtitle = this.subtitle;
     return ListTile(
+      leading: leading,
       title: Text(title),
       subtitle: subtitle == null ? null : Text(subtitle),
       trailing: ConstrainedBox(

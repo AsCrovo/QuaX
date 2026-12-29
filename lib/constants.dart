@@ -40,6 +40,7 @@ const optionOnboardingDone = 'onboarding.done';
 const optionDisableWarningsForUnrelatedPostsInFeed = 'disable_warnings_for_unrelated_posts_in_feed';
 const optionKeepFeedOffset = 'keep_feed_offset';
 const optionKeepScrollOnRefresh = 'feeds.keep_scroll_on_refresh';
+const optionNewPostsPillTimeoutSeconds = 'feeds.new_posts_pill_timeout_seconds';
 const optionOnlyMediaFeeds = 'feeds.only_media';
 const optionHideRepostsFeeds = 'feeds.hide_reposts';
 const optionMutedRepostUsers = 'feeds.muted_repost_users';

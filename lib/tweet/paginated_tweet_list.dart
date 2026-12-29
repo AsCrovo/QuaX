@@ -361,7 +361,8 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
   final Expando<Widget> _posts = Expando();
 
   int _anchor = 0;
-  int _newPostsAbove = 0;
+  final NewPostsTracker _newPostsTracker = NewPostsTracker();
+  bool _visibilityCheckScheduled = false;
   FeedFilterOptions? _lastFilters;
   MutedReposts? _lastMutedReposts;
 
@@ -455,7 +456,7 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
     setState(() {
       if (filtersChanged) {
         _anchor = 0;
-        _newPostsAbove = 0;
+        _newPostsTracker.clear();
         _centerKey = UniqueKey();
       }
     });
@@ -477,13 +478,13 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
   });
 
   Future<bool> _scrollListToTop() async {
-    if (_anchor == 0 && _newPostsAbove == 0) return false;
+    if (_anchor == 0 && _newPostsTracker.count == 0) return false;
     await _jumpToTop();
     return true;
   }
 
   Future<void> _jumpToTop() async {
-    if (_newPostsAbove > 0) setState(() => _newPostsAbove = 0);
+    if (_newPostsTracker.count > 0) setState(_newPostsTracker.clear);
     if (_anchor != 0) {
       _moveAnchor(0);
       await WidgetsBinding.instance.endOfFrame;
@@ -505,21 +506,58 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
     final pixels = inner.position.pixels;
     setState(() {
       _anchor = 0;
-      _newPostsAbove = 0;
+      _newPostsTracker.clear();
       _centerKey = UniqueKey();
     });
     inner.position.correctPixels(pixels + edge.constraints.precedingScrollExtent);
   }
 
-  bool _onScrollEnd(ScrollEndNotification notification) {
+  bool _onScrollNotification(ScrollNotification notification) {
     if (notification.depth != 0) return false;
-    final edge = _topEdgeKey.currentContext?.findRenderObject();
-    if (edge is RenderSliver && notification.metrics.pixels <= -edge.constraints.precedingScrollExtent) {
-      _layOutFromTop();
-    } else if (_anchor == 0 && _newPostsAbove > 0 && notification.metrics.pixels <= 1) {
-      setState(() => _newPostsAbove = 0);
+    if (notification is ScrollUpdateNotification) {
+      _scheduleVisibleNewPostsUpdate();
+    } else if (notification is ScrollEndNotification) {
+      final edge = _topEdgeKey.currentContext?.findRenderObject();
+      if (edge is RenderSliver && notification.metrics.pixels <= -edge.constraints.precedingScrollExtent) {
+        _layOutFromTop();
+      } else if (_anchor == 0 && _newPostsTracker.count > 0 && notification.metrics.pixels <= 1) {
+        setState(_newPostsTracker.clear);
+      }
+      _scheduleVisibleNewPostsUpdate();
     }
     return false;
+  }
+
+  void _scheduleVisibleNewPostsUpdate() {
+    if (_visibilityCheckScheduled || _newPostsTracker.count <= 0) return;
+    _visibilityCheckScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _visibilityCheckScheduled = false;
+      if (!mounted || _newPostsTracker.count <= 0) return;
+      final items = widget.feed.items;
+      final topVisibleIndex = _currentTopVisibleIndex(items);
+      if (topVisibleIndex == null) return;
+      if (_newPostsTracker.markVisible(posts: items, topVisibleIndex: topVisibleIndex)) {
+        setState(() {});
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  int? _currentTopVisibleIndex(List<TweetChain> items) {
+    final viewport = _viewportKey.currentContext?.findRenderObject();
+    if (viewport is! RenderBox || !viewport.attached) return null;
+    final below = _anchor > 0
+        ? _belowKey.currentContext?.findRenderObject()
+        : _findListSliver(_pagedPaddingKey.currentContext?.findRenderObject());
+    final covering = topCoveringItem(
+      viewport: viewport,
+      anchor: _anchor,
+      above: _aboveKey.currentContext?.findRenderObject(),
+      below: below,
+    );
+    if (covering == null || covering.index < 0 || covering.index >= items.length) return null;
+    return covering.index;
   }
 
   RenderSliverMultiBoxAdaptor? _findListSliver(RenderObject? root) {
@@ -554,18 +592,17 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
   }
 
   void _applyPreservedAnchor(ScrollAnchorSnapshot? snapshot, {required bool keepScroll}) {
+    final items = widget.feed.items;
     final resolved = resolveRefreshAnchor(
-      posts: widget.feed.items,
+      posts: items,
       snapshot: snapshot,
       keepScrollOnRefresh: keepScroll,
     );
     final inner = _inner;
+    _newPostsTracker.recordRefresh(resolved, posts: items);
     setState(() {
       _anchor = resolved.index;
       _centerKey = UniqueKey();
-      if (resolved.newItemsAbove > 0) {
-        _newPostsAbove += resolved.newItemsAbove;
-      }
     });
     if (inner != null && inner.hasClients) {
       inner.position.correctPixels(resolved.pixelOffset);
@@ -607,14 +644,14 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
       releaseNotes?.hide();
       if (shouldPreserve) {
         if (result.fellBackToLatest) {
-          if (_newPostsAbove > 0) setState(() => _newPostsAbove = 0);
+          if (_newPostsTracker.count > 0) setState(_newPostsTracker.clear);
           await _jumpToTop();
           _showFallbackHint();
         } else {
           _applyPreservedAnchor(snapshot, keepScroll: keepScroll);
         }
-      } else if (_newPostsAbove > 0) {
-        setState(() => _newPostsAbove = 0);
+      } else if (_newPostsTracker.count > 0) {
+        setState(_newPostsTracker.clear);
       }
     }
   }
@@ -635,17 +672,22 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
         RefreshIndicator(
           key: _refreshKey,
           onRefresh: _handleRefresh,
-          child: NotificationListener<ScrollEndNotification>(onNotification: _onScrollEnd, child: child),
+          child: NotificationListener<ScrollNotification>(
+            onNotification: _onScrollNotification,
+            child: child,
+          ),
         ),
-        if (_newPostsAbove > 0)
+        if (_newPostsTracker.count > 0)
           Positioned(
             top: 0,
             left: 0,
             right: 0,
             child: NewPostsPill(
-              count: _newPostsAbove,
+              count: _newPostsTracker.count,
+              timeoutSeconds: readNewPostsPillTimeoutSeconds(PrefService.of(context)),
+              batchId: _newPostsTracker.batchId,
               onTap: _jumpToTop,
-              onDismiss: () => setState(() => _newPostsAbove = 0),
+              onDismiss: () => setState(_newPostsTracker.clear),
             ),
           ),
       ],

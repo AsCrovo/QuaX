@@ -72,6 +72,9 @@ class SettingsPostsFragment extends StatelessWidget {
           const LabeledPref(
             child: KeepScrollOnRefreshSwitch(),
           ),
+          const LabeledPref(
+            child: NewPostsPillTimeoutPref(),
+          ),
         ]),
       ),
     );

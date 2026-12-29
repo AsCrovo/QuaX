@@ -3,8 +3,22 @@ import 'package:quax/client/client.dart';
 import 'package:quax/constants.dart';
 import 'package:quax/utils/iterables.dart';
 
+/// Default seconds before the new-posts pill auto-dismisses.
+const int defaultNewPostsPillTimeoutSeconds = 5;
+
+/// Preset auto-dismiss durations in seconds (`0` disables auto-dismiss).
+const List<int> newPostsPillTimeoutPresets = [0, 3, 5, 8, 10, 15];
+
 /// Reads whether feeds keep their current scroll position when refreshed. Defaults to `true`.
 bool readKeepScrollOnRefresh(BasePrefService prefs) => prefs.get<bool>(optionKeepScrollOnRefresh) ?? true;
+
+/// Reads how many seconds the new-posts pill stays visible before dismissing itself.
+/// Defaults to [defaultNewPostsPillTimeoutSeconds] (`5`). `0` disables auto-dismiss.
+int readNewPostsPillTimeoutSeconds(BasePrefService prefs) {
+  final value = prefs.get<int>(optionNewPostsPillTimeoutSeconds);
+  if (value == null || value < 0) return defaultNewPostsPillTimeoutSeconds;
+  return value;
+}
 
 /// Captures the chain at the top of the viewport before a refresh so it can be re-anchored afterwards.
 class ScrollAnchorSnapshot {
@@ -48,12 +62,14 @@ class ScrollAnchorSnapshot {
 class RefreshAnchorResult {
   final int index;
   final int newItemsAbove;
+  final Set<String> unseenNewIds;
   final double pixelOffset;
   final bool exactMatch;
 
   const RefreshAnchorResult({
     required this.index,
     required this.newItemsAbove,
+    this.unseenNewIds = const {},
     required this.pixelOffset,
     required this.exactMatch,
   });
@@ -61,6 +77,7 @@ class RefreshAnchorResult {
   static const RefreshAnchorResult top = RefreshAnchorResult(
     index: 0,
     newItemsAbove: 0,
+    unseenNewIds: {},
     pixelOffset: 0,
     exactMatch: false,
   );
@@ -99,9 +116,11 @@ RefreshAnchorResult resolveRefreshAnchor({
 
   final exactIndex = _findExactIndex(posts, snapshot);
   if (exactIndex >= 0) {
+    final newKeys = _collectNewChainKeysAbove(posts, exactIndex, snapshot);
     return RefreshAnchorResult(
       index: exactIndex,
-      newItemsAbove: _countNewItemsAbove(posts, exactIndex, snapshot),
+      newItemsAbove: newKeys.length,
+      unseenNewIds: {for (final keys in newKeys) ...keys},
       pixelOffset: snapshot.pixelOffset,
       exactMatch: true,
     );
@@ -109,9 +128,11 @@ RefreshAnchorResult resolveRefreshAnchor({
 
   final nearestIndex = _findNearestIndexByTime(posts, snapshot.createdAt);
   if (nearestIndex >= 0) {
+    final newKeys = _collectNewChainKeysAbove(posts, nearestIndex, snapshot);
     return RefreshAnchorResult(
       index: nearestIndex,
-      newItemsAbove: _countNewItemsAbove(posts, nearestIndex, snapshot),
+      newItemsAbove: newKeys.length,
+      unseenNewIds: {for (final keys in newKeys) ...keys},
       pixelOffset: 0,
       exactMatch: false,
     );
@@ -145,19 +166,109 @@ int _findNearestIndexByTime(List<TweetChain> posts, DateTime? targetTime) {
   return bestIndex;
 }
 
-int _countNewItemsAbove(List<TweetChain> posts, int anchorIndex, ScrollAnchorSnapshot snapshot) {
-  if (anchorIndex <= 0) return 0;
+List<Set<String>> _collectNewChainKeysAbove(
+  List<TweetChain> posts,
+  int anchorIndex,
+  ScrollAnchorSnapshot snapshot,
+) {
+  if (anchorIndex <= 0) return const [];
   if (snapshot.visibleIdsAbove.isEmpty) {
-    return anchorIndex > snapshot.index ? anchorIndex - snapshot.index : 0;
+    final count = anchorIndex > snapshot.index ? anchorIndex - snapshot.index : 0;
+    if (count <= 0) return const [];
+    return [for (var i = 0; i < count; i++) chainIdentityKeys(posts[i])];
   }
-  var count = 0;
+  final result = <Set<String>>[];
   for (var i = 0; i < anchorIndex; i++) {
     final keys = chainIdentityKeys(posts[i]);
     if (!keys.any(snapshot.visibleIdsAbove.contains)) {
-      count++;
+      result.add(keys);
     }
   }
-  return count;
+  return result;
+}
+
+bool _chainMatchesAny(TweetChain chain, Set<String> ids) {
+  var hasPostId = false;
+  for (final tweet in chain.tweets) {
+    final id = tweet.idStr;
+    if (id != null && id.isNotEmpty) {
+      hasPostId = true;
+      if (ids.contains(id)) return true;
+    }
+  }
+  return !hasPostId && ids.contains(chain.id);
+}
+
+/// Tracks unseen new posts inserted above the viewport across refreshes and scrolling.
+/// Seen posts are permanently removed so the reported count strictly decreases during scroll
+/// and never rebounds when scrolling back down.
+class NewPostsTracker {
+  final Set<String> _unseenNewIds = {};
+  int _count = 0;
+  int _batchId = 0;
+
+  int get count => _count;
+
+  /// Increments only when a refresh actually adds unseen new posts above the anchor.
+  int get batchId => _batchId;
+
+  Set<String> get unseenNewIds => Set.unmodifiable(_unseenNewIds);
+
+  /// Updates the tracker from a position-preserving refresh settlement.
+  /// Returns `true` when [count] or [batchId] changed.
+  bool recordRefresh(RefreshAnchorResult result, {required List<TweetChain> posts}) {
+    if (posts.isEmpty) return clear();
+    final prevCount = _count;
+    final prevBatch = _batchId;
+    final hasIncomingNew = result.newItemsAbove > 0 && result.unseenNewIds.isNotEmpty;
+    if (!hasIncomingNew && _unseenNewIds.isEmpty) return false;
+    if (hasIncomingNew) _unseenNewIds.addAll(result.unseenNewIds);
+
+    final remainingAbove = _pruneAtOrBelow(posts, result.index);
+    if (hasIncomingNew) {
+      _count = remainingAbove;
+      if (_count > 0) _batchId++;
+    } else {
+      _count = remainingAbove < _count ? remainingAbove : _count;
+    }
+    if (_count == 0) _unseenNewIds.clear();
+    return _count != prevCount || _batchId != prevBatch;
+  }
+
+  /// Permanently marks every unseen post at or below [topVisibleIndex] as seen.
+  /// Returns `true` only when [count] actually changed.
+  bool markVisible({required List<TweetChain> posts, required int topVisibleIndex}) {
+    if (_count <= 0 || _unseenNewIds.isEmpty) return false;
+    if (topVisibleIndex <= 0) return clear();
+    final remainingAbove = _pruneAtOrBelow(posts, topVisibleIndex);
+    final nextCount = remainingAbove < _count ? remainingAbove : _count;
+    if (nextCount == 0) _unseenNewIds.clear();
+    if (nextCount == _count) return false;
+    _count = nextCount;
+    return true;
+  }
+
+  /// Clears all tracked unseen posts and resets [count] to `0`.
+  bool clear() {
+    final changed = _count != 0 || _unseenNewIds.isNotEmpty;
+    _unseenNewIds.clear();
+    _count = 0;
+    return changed;
+  }
+
+  int _pruneAtOrBelow(List<TweetChain> posts, int cutoffIndex) {
+    var remainingAbove = 0;
+    for (var i = 0; i < posts.length; i++) {
+      final chain = posts[i];
+      if (!_chainMatchesAny(chain, _unseenNewIds)) continue;
+      if (i >= cutoffIndex) {
+        _unseenNewIds.removeAll(chainIdentityKeys(chain));
+      } else {
+        remainingAbove++;
+      }
+    }
+    return remainingAbove;
+  }
 }
 
 /// Prepends unseen chains from [incoming] onto [existing] when they share at least one post.

@@ -472,6 +472,85 @@ void main() {
     expect(find.byType(NewPostsPill), findsNothing, reason: 'The pill clears after jumping to the top');
   });
 
+  testWidgets('Should decrement new posts pill while scrolling up and never rebound when scrolling back down', (
+    tester,
+  ) async {
+    final button = FeedRefreshController();
+    final initial = _posts.skip(3).toList();
+    final cache = _Cache(_cached(initial));
+    await _show(
+      tester,
+      cache,
+      refreshButton: button,
+      initialTopItem: initial[2].id,
+      prefs: {optionNewPostsPillTimeoutSeconds: 0},
+    );
+
+    cache.pages = _cached(_posts);
+    unawaited(button.refresh());
+    await _settle(tester);
+    expect(find.text('3 new posts above'), findsOneWidget, reason: 'Three newer posts were inserted above');
+
+    int? readPillCount() {
+      final pills = tester.widgetList<NewPostsPill>(find.byType(NewPostsPill));
+      return pills.isEmpty ? null : pills.first.count;
+    }
+
+    int? loweredCount;
+    for (var i = 0; i < 40; i++) {
+      await tester.drag(find.byType(CustomScrollView), const Offset(0, 80));
+      await tester.pump();
+      await tester.pump();
+      final current = readPillCount();
+      if (current != null && current > 0 && current < 3) {
+        loweredCount = current;
+        break;
+      }
+      if (current == null || current == 0) break;
+    }
+    expect(loweredCount, isNotNull, reason: 'Scrolling upward into newly inserted posts should decrement the pill');
+    expect(loweredCount!, lessThan(3), reason: 'At least one new post should have been marked seen');
+
+    // Scroll back down; the count must stay strictly non-increasing.
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -400));
+    await _settle(tester);
+    expect(
+      readPillCount(),
+      loweredCount,
+      reason: 'Scrolling back down must never rebound the new posts count',
+    );
+
+    // Scrolling all the way to the top clears the pill completely.
+    await tester.fling(find.byType(CustomScrollView), const Offset(0, 4000), 3000);
+    await _settle(tester);
+    expect(find.byType(NewPostsPill), findsNothing, reason: 'Pill should hide once all new posts are seen at top');
+  });
+
+  testWidgets('Should auto-dismiss new posts pill after configured timeout seconds in FeedTweetList', (tester) async {
+    final button = FeedRefreshController();
+    final initial = _posts.skip(2).toList();
+    final cache = _Cache(_cached(initial));
+    await _show(
+      tester,
+      cache,
+      refreshButton: button,
+      initialTopItem: initial[3].id,
+      prefs: {optionNewPostsPillTimeoutSeconds: 5},
+    );
+
+    cache.pages = _cached(_posts);
+    unawaited(button.refresh());
+    await _settle(tester);
+    expect(find.byType(NewPostsPill), findsOneWidget, reason: 'Pill should still be visible at 2 seconds');
+
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byType(NewPostsPill), findsOneWidget, reason: 'Pill should still be visible before timeout elapses');
+
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump();
+    expect(find.byType(NewPostsPill), findsNothing, reason: 'Pill should auto-dismiss after 5 seconds');
+  });
+
   testWidgets('F37 Should open at the top when the post kept is no longer listed', (tester) async {
     await _show(tester, _Cache(_cached(_posts)), initialTopItem: 'gone');
 

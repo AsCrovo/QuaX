@@ -261,6 +261,7 @@ Future<void> main() async {
     optionDisableWarningsForUnrelatedPostsInFeed: false,
     optionKeepFeedOffset: false,
     optionKeepScrollOnRefresh: true,
+    optionNewPostsPillTimeoutSeconds: 5,
     alwaysShowFullTweetContents: false,
     ...subscriptionPrefDefaults,
     optionThemeMode: 'system',

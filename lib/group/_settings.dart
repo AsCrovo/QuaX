@@ -42,6 +42,10 @@ void showFeedSettings(BuildContext context, GroupModel model) {
           if (filters != null) FeedFilterSwitches(store: filters),
           if (mutedReposts != null) MutedRepostUsersTile(store: mutedReposts),
           const KeepScrollOnRefreshSwitch(secondary: Icon(Icons.vertical_align_center)),
+          const NewPostsPillTimeoutPref(
+            leading: Icon(Icons.timer_outlined),
+            showSubtitle: false,
+          ),
           const Divider(height: 24),
         ],
         _sectionLabel(context, l10n.feed_fetch_options),

@@ -13,7 +13,7 @@
 - **Android `applicationId`**：`com.ascrovo.quax`（[`android/app/build.gradle`](android/app/build.gradle)）
   - **禁止改动** `namespace 'com.teskann.quax'` 与 `android/app/src/main/kotlin/com/teskann/quax/` 包名（减少与 upstream 合并冲突）。
   - 桌面显示名：`QuaX Mod`（[`android/app/src/main/res/values/string.xml`](android/app/src/main/res/values/string.xml)）。
-- **版本规则**：[`pubspec.yaml`](pubspec.yaml) `versionName+buildNumber`（如 `5.0.3+40000304`），Release tag 使用 **`quax-mod-v<versionName>`** 避免与上游 `v*` tag 冲突。
+- **版本规则**：[`pubspec.yaml`](pubspec.yaml) `versionName+buildNumber`（如 `5.0.4+40000305`），Release tag 使用 **`quax-mod-v<versionName>`** 避免与上游 `v*` tag 冲突。
 - **固定签名**：
   - 本地备份：`C:\Users\As\.android\quax-release.keystore`（**严禁提交进任何 Git 仓库**）。
   - GitHub Actions Secrets：`SIGNING_KEY_B64`、`KEY_STORE_PASSWORD`、`KEY_PASSWORD`、`KEY_ALIAS`。
@@ -32,8 +32,8 @@
 | 分组数据模型 | `lib/group/shown_feed_model.dart` | `ShownFeedView.visiblePosts` 纯投影（`FeedFilterOptions`）与有界 `loadMore()` |
 | 分组列表 UI | `lib/group/feed_tweet_list.dart` | 切换任意过滤项时重置滚动锚点，区分暂停上限与真到底并展示对应文案 |
 | 通用分页列表 | `lib/tweet/paginated_tweet_list.dart` | `TweetFeedController` 保留 `_rawItems`，支持瞬时切换 `filters` 与 `resumeFilteredLoad()`，以及刷新保位前置合并去重 |
-| 刷新保位核心 | `lib/tweet/refresh_scroll_anchor.dart` | `readKeepScrollOnRefresh`（默认 `true`）、`ScrollAnchorSnapshot`、`resolveRefreshAnchor`、`prependMergeChains` 纯函数 |
-| 新帖胶囊与开关 | `lib/tweet/new_posts_pill.dart` | `KeepScrollOnRefreshSwitch`（设置页与分组菜单共用）与 `NewPostsPill`（顶部轻量「上方新增 N 条推文」胶囊） |
+| 刷新保位核心 | `lib/tweet/refresh_scroll_anchor.dart` | `readKeepScrollOnRefresh`（默认 `true`）、`readNewPostsPillTimeoutSeconds`（默认 `5`，`0` 不自动消失）、`ScrollAnchorSnapshot`、`resolveRefreshAnchor`（返回 `unseenNewIds`）、`NewPostsTracker`（滑动严格只减不增）、`prependMergeChains` 纯函数 |
+| 新帖胶囊与开关 | `lib/tweet/new_posts_pill.dart` | `KeepScrollOnRefreshSwitch`、`NewPostsPillTimeoutPref`（设置页与分组菜单共用）与 `NewPostsPill`（`AnimationController` 驱动自动消失淡出 + 实时剩余数量） |
 | 首页 Feed | `lib/home/_feed.dart` / `lib/home/_for_you.dart` | 分组与 For You 使用独立 `onlyMediaKey`；For You 传 `compactFilters: false` |
 | 列表 / 社群 | `lib/lists/x_list_screen.dart` / `lib/community/community_screen.dart` | `BannerAppBar.actions` 并排挂载 `OnlyMediaToggleButton` + `HideRepostsToggleButton` |
 | 书签 / 喜欢 | `lib/home/_saved.dart` | 芯片栏并排挂载「仅含图片」与「隐藏转帖」`FilterChip` 本地过滤 |
@@ -55,6 +55,7 @@
   - `optionHideRepostsFeeds = 'feeds.hide_reposts'`
   - `optionMutedRepostUsers = 'feeds.muted_repost_users'`
   - `optionKeepScrollOnRefresh = 'feeds.keep_scroll_on_refresh'`（布尔，默认 `true`；关闭后恢复原生刷新跳顶）
+  - `optionNewPostsPillTimeoutSeconds = 'feeds.new_posts_pill_timeout_seconds'`（整数，默认 `5`；`0` 表示不自动消失，预设 `0 / 3 / 5 / 8 / 10 / 15`）
   - Key 规则：分组 `groupId`（主 Feed 为 `'-1'`）、For You `'for_you'`、X 列表 `'list:<id>'`、社群 `'community:<id>'`、书签/喜欢 `'saved'`。
 - **防空页护栏**：
   - 单次触发最多自动补拉 `maxAutoPagesPerLoad = 5` 页（遵守 `RequestRegulator` 防限流/封号）。

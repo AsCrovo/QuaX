@@ -737,6 +737,22 @@
       }
     }
   },
+  "new_posts_pill_timeout": "Auto-hide new posts pill",
+  "@new_posts_pill_timeout": {
+    "description": "Preference label for how long the floating new posts pill stays visible before dismissing itself"
+  },
+  "new_posts_pill_timeout_description": "Automatically hide the new posts pill above after this many seconds when keeping reading position on refresh.",
+  "@new_posts_pill_timeout_description": {},
+  "new_posts_pill_timeout_never": "Never",
+  "@new_posts_pill_timeout_never": {},
+  "new_posts_pill_timeout_seconds": "{seconds} s",
+  "@new_posts_pill_timeout_seconds": {
+    "placeholders": {
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
   "next": "Next",
   "@next": {},
   "no": "No",

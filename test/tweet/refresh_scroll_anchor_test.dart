@@ -287,6 +287,152 @@ void main() {
     });
   });
 
+  group('readNewPostsPillTimeoutSeconds', () {
+    test('Should default to 5 seconds when unset or negative', () async {
+      final prefs = PrefServiceCache();
+      expect(readNewPostsPillTimeoutSeconds(prefs), 5, reason: 'Default auto-hide timeout should be 5 seconds');
+
+      await prefs.set<int>(optionNewPostsPillTimeoutSeconds, -3);
+      expect(readNewPostsPillTimeoutSeconds(prefs), 5, reason: 'Negative values should fall back to default 5 seconds');
+    });
+
+    test('Should preserve 0 and positive configured values', () async {
+      final prefs = PrefServiceCache(defaults: {optionNewPostsPillTimeoutSeconds: 5});
+
+      await prefs.set<int>(optionNewPostsPillTimeoutSeconds, 0);
+      expect(readNewPostsPillTimeoutSeconds(prefs), 0, reason: 'Zero disables auto-hide');
+
+      await prefs.set<int>(optionNewPostsPillTimeoutSeconds, 10);
+      expect(readNewPostsPillTimeoutSeconds(prefs), 10, reason: 'Configured preset seconds should be returned');
+    });
+  });
+
+  group('NewPostsTracker', () {
+    test('Should decrement strictly as new posts enter viewport and never rebound on scroll back down', () {
+      final oldPosts = [
+        _chain('old1', createdAt: _min(5)),
+        _chain('old2', createdAt: _min(4)),
+        _chain('anchor', createdAt: _min(3)),
+      ];
+      final snapshot = ScrollAnchorSnapshot.fromPosts(oldPosts, index: 2);
+      final refreshed = [
+        _chain('n1', createdAt: _min(10)),
+        _chain('n2', createdAt: _min(9)),
+        _chain('old1', createdAt: _min(5)),
+        _chain('n3', createdAt: _min(4)),
+        _chain('old2', createdAt: _min(4)),
+        _chain('anchor', createdAt: _min(3)),
+      ];
+      final resolved = resolveRefreshAnchor(
+        posts: refreshed,
+        snapshot: snapshot,
+        keepScrollOnRefresh: true,
+      );
+      expect(resolved.unseenNewIds, {'n1', 'n2', 'n3'}, reason: 'Only genuinely new chain IDs should be tracked');
+
+      final tracker = NewPostsTracker();
+      expect(tracker.recordRefresh(resolved, posts: refreshed), isTrue, reason: 'Initial refresh populates tracker');
+      expect(tracker.count, 3, reason: 'Three new posts are above the anchor');
+      expect(tracker.batchId, 1, reason: 'First non-empty refresh starts batch 1');
+
+      // Crossing old2 (index 4) must not decrement count.
+      expect(tracker.markVisible(posts: refreshed, topVisibleIndex: 4), isFalse,
+          reason: 'Crossing an already-seen old post should not change count');
+      expect(tracker.count, 3, reason: 'Count stays 3 when only old posts are reached');
+
+      // Reaching n3 (index 3) permanently removes n3.
+      expect(tracker.markVisible(posts: refreshed, topVisibleIndex: 3), isTrue,
+          reason: 'Reaching n3 should decrement remaining unseen count');
+      expect(tracker.count, 2, reason: 'Two unseen posts remain above n3');
+      expect(tracker.unseenNewIds, {'n1', 'n2'}, reason: 'n3 should be permanently removed');
+
+      // Crossing old1 (index 2) must not decrement count.
+      expect(tracker.markVisible(posts: refreshed, topVisibleIndex: 2), isFalse,
+          reason: 'Crossing old1 must not miscount as seeing a new post');
+      expect(tracker.count, 2, reason: 'Count stays 2 over old1');
+
+      // Scrolling back down past n3 must never rebound.
+      expect(tracker.markVisible(posts: refreshed, topVisibleIndex: 5), isFalse,
+          reason: 'Scrolling back down must never trigger an increase');
+      expect(tracker.count, 2, reason: 'Seen post n3 must never rebound into the count');
+
+      // Reaching n2 (index 1) decrements to 1, then reaching n1 (index 0) hides at 0.
+      expect(tracker.markVisible(posts: refreshed, topVisibleIndex: 1), isTrue,
+          reason: 'Reaching n2 leaves only n1 unseen');
+      expect(tracker.count, 1, reason: 'Only n1 remains above index 1');
+
+      expect(tracker.markVisible(posts: refreshed, topVisibleIndex: 0), isTrue,
+          reason: 'Reaching top clears remaining unseen posts');
+      expect(tracker.count, 0, reason: 'Pill hides immediately at 0');
+      expect(tracker.unseenNewIds, isEmpty, reason: 'All unseen IDs should be cleared at top');
+    });
+
+    test('Should count multi-tweet chains as one item and remove all member IDs when seen', () {
+      final oldAnchor = _chain('anchor', createdAt: _min(1));
+      final snapshot = ScrollAnchorSnapshot.fromPosts([oldAnchor], index: 0);
+      final multiChain = TweetChain(
+        id: 'thread-new',
+        tweets: [
+          _tweet(id: 't1', createdAt: _min(6)),
+          _tweet(id: 't2', createdAt: _min(5)),
+        ],
+        isPinned: false,
+      );
+      final refreshed = [multiChain, _chain('n2', createdAt: _min(4)), oldAnchor];
+      final resolved = resolveRefreshAnchor(
+        posts: refreshed,
+        snapshot: snapshot,
+        keepScrollOnRefresh: true,
+      );
+      final tracker = NewPostsTracker()..recordRefresh(resolved, posts: refreshed);
+
+      expect(tracker.count, 2, reason: 'A multi-tweet chain counts as one new post');
+      expect(tracker.unseenNewIds, {'t1', 't2', 'n2'}, reason: 'All tweet IDs of the chain are tracked');
+
+      expect(tracker.markVisible(posts: refreshed, topVisibleIndex: 1), isTrue,
+          reason: 'Seeing n2 decrements count from 2 to 1');
+      expect(tracker.count, 1, reason: 'Only the multi-tweet chain remains unseen');
+      expect(tracker.unseenNewIds, {'t1', 't2'}, reason: 'n2 is removed while thread IDs remain');
+    });
+
+    test('Should increment batchId only when a refresh adds unseen posts and stay compatible with filters', () {
+      final rawOld = [
+        _chain('orig-1', createdAt: _min(5)),
+        _chain('anchor', createdAt: _min(3)),
+      ];
+      final snapshot = ScrollAnchorSnapshot.fromPosts(rawOld, index: 1);
+      final rawWithRepost = [
+        _chain('orig-new', createdAt: _min(9)),
+        _chain('rt-new', createdAt: _min(8), isRepost: true),
+        ...rawOld,
+      ];
+      final filtered = rawWithRepost
+          .where((chain) => chainMatchesFeedFilters(chain, const FeedFilterOptions(hideReposts: true)))
+          .toList();
+      final resolved = resolveRefreshAnchor(
+        posts: filtered,
+        snapshot: snapshot,
+        keepScrollOnRefresh: true,
+      );
+      final tracker = NewPostsTracker();
+      expect(tracker.recordRefresh(resolved, posts: filtered), isTrue, reason: 'New visible post starts batch 1');
+      expect(tracker.count, 1, reason: 'Hidden repost is excluded from unseen new posts');
+      expect(tracker.batchId, 1, reason: 'Batch 1 started');
+
+      // Same filtered snapshot refreshed again with no new items keeps batchId unchanged.
+      final sameSnapshot = ScrollAnchorSnapshot.fromPosts(filtered, index: 2);
+      final noNew = resolveRefreshAnchor(
+        posts: filtered,
+        snapshot: sameSnapshot,
+        keepScrollOnRefresh: true,
+      );
+      expect(tracker.recordRefresh(noNew, posts: filtered), isFalse,
+          reason: 'Refresh with zero new posts should not bump count or batchId');
+      expect(tracker.batchId, 1, reason: 'Batch ID should stay 1 when no new posts arrived');
+      expect(tracker.count, 1, reason: 'Existing unseen count remains until seen or dismissed');
+    });
+  });
+
   group('KeepScrollOnRefreshSwitch widget', () {
     testWidgets('Should default to on and persist toggle changes in PrefService', (tester) async {
       await pumpInApp(tester, const KeepScrollOnRefreshSwitch());
@@ -301,6 +447,107 @@ void main() {
       expect(updatedSwitch.value, isFalse, reason: 'Tapping the switch should disable keep scroll on refresh');
       final prefs = PrefService.of(tester.element(find.byType(SwitchListTile)), listen: false);
       expect(readKeepScrollOnRefresh(prefs), isFalse, reason: 'Updated preference should be persisted');
+    });
+  });
+
+  group('NewPostsPillTimeoutPref widget', () {
+    testWidgets('Should default to 5 s and persist Never (0) selection', (tester) async {
+      await pumpInApp(tester, const NewPostsPillTimeoutPref());
+
+      expect(find.text('5 s'), findsOneWidget, reason: 'Default timeout label should display 5 s');
+
+      await tester.tap(find.byType(ListTile));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Never'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Never'), findsOneWidget, reason: 'Selected Never option should update trailing text');
+      final prefs = PrefService.of(tester.element(find.byType(ListTile)), listen: false);
+      expect(readNewPostsPillTimeoutSeconds(prefs), 0, reason: 'Selecting Never should persist 0');
+    });
+  });
+
+  group('NewPostsPill auto-dismiss', () {
+    testWidgets('Should auto-dismiss after timeoutSeconds without dangling timers', (tester) async {
+      var dismissed = 0;
+      await pumpInApp(
+        tester,
+        NewPostsPill(
+          count: 3,
+          timeoutSeconds: 5,
+          batchId: 1,
+          onTap: () {},
+          onDismiss: () => dismissed++,
+        ),
+        settle: false,
+      );
+
+      expect(find.text('3 new posts above'), findsOneWidget, reason: 'Pill renders initially');
+      await tester.pump(const Duration(seconds: 4));
+      expect(dismissed, 0, reason: 'Pill must not dismiss before timeout elapses');
+
+      await tester.pump(const Duration(seconds: 1));
+      expect(dismissed, 1, reason: 'Pill must auto-dismiss once 5 seconds elapse');
+    });
+
+    testWidgets('Should stay visible indefinitely when timeoutSeconds is 0', (tester) async {
+      var dismissed = 0;
+      await pumpInApp(
+        tester,
+        NewPostsPill(
+          count: 4,
+          timeoutSeconds: 0,
+          batchId: 1,
+          onTap: () {},
+          onDismiss: () => dismissed++,
+        ),
+        settle: false,
+      );
+
+      await tester.pump(const Duration(seconds: 30));
+      expect(dismissed, 0, reason: 'timeoutSeconds == 0 must disable auto-dismiss');
+      expect(find.text('4 new posts above'), findsOneWidget, reason: 'Pill should remain visible');
+    });
+
+    testWidgets('Should not reset countdown on count decrement, and should reset on new batchId', (tester) async {
+      var dismissed = 0;
+      final state = ValueNotifier<({int count, int batchId})>((count: 5, batchId: 1));
+      addTearDown(state.dispose);
+
+      await pumpInApp(
+        tester,
+        ValueListenableBuilder<({int count, int batchId})>(
+          valueListenable: state,
+          builder: (_, value, _) => NewPostsPill(
+            count: value.count,
+            timeoutSeconds: 5,
+            batchId: value.batchId,
+            onTap: () {},
+            onDismiss: () => dismissed++,
+          ),
+        ),
+        settle: false,
+      );
+
+      // Wait 3s, decrement count only (same batchId) -> still dismisses 2s later.
+      await tester.pump(const Duration(seconds: 3));
+      state.value = (count: 3, batchId: 1);
+      await tester.pump();
+      expect(dismissed, 0, reason: 'Still within the original 5s window');
+      await tester.pump(const Duration(seconds: 2));
+      expect(dismissed, 1, reason: 'Count decrement must not reset the countdown');
+
+      // New batchId resets the countdown cleanly.
+      dismissed = 0;
+      state.value = (count: 4, batchId: 2);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      state.value = (count: 6, batchId: 3);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      expect(dismissed, 0, reason: 'Incrementing batchId should reset the 5s countdown');
+      await tester.pump(const Duration(seconds: 2));
+      expect(dismissed, 1, reason: 'Reset countdown should dismiss after the full 5s from batch 3');
     });
   });
 }
