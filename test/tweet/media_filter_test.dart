@@ -327,5 +327,280 @@ void main() {
       feed.setOnlyMedia(false);
       expect(feed.items.length, 8, reason: 'Disabling filter restores all fetched raw chains');
     });
+
+    test('Should apply hideReposts orthogonally with onlyMedia and preserve raw items', () async {
+      final feed = TweetFeedController();
+      addTearDown(feed.dispose);
+      final origText = _chain('origText', [_tweet('ot')]);
+      final origPhoto = _chain('origPhoto', [_tweet('op', mediaTypes: ['photo'])]);
+      final repostText = _chain('rtText', [_tweet('rt1', retweeted: _tweet('inner1'))]);
+      final repostPhoto = _chain('rtPhoto', [_tweet('rt2', retweeted: _tweet('inner2', mediaTypes: ['photo']))]);
+      final quotePhoto = _chain('qPhoto', [_tweet('q1', quoted: _tweet('qp', mediaTypes: ['photo']))]);
+      final pageMap = <String?, ({List<TweetChain> chains, String? nextCursor})>{
+        null: (chains: [origText, origPhoto, repostText, repostPhoto, quotePhoto], nextCursor: 'c1'),
+        for (var i = 1; i <= 5; i++)
+          'c$i': (chains: [_chain('rtExtra$i', [_tweet('rte$i', retweeted: _tweet('ri$i'))])], nextCursor: 'c${i + 1}'),
+        'c6': (chains: [_chain('origLate', [_tweet('ol')])], nextCursor: null),
+      };
+      feed.loader = (cursor) async => pageMap[cursor]!;
+
+      await feed.softRefresh();
+      expect(feed.items, hasLength(5), reason: 'All 5 chains shown when unfiltered');
+
+      feed.setHideReposts(true);
+      expect(
+        feed.items.map((e) => e.id),
+        ['origText', 'origPhoto', 'quotePhoto'],
+        reason: 'Hide reposts removes pure reposts and keeps originals and quotes',
+      );
+      expect(feed.hiddenCount.value, 2, reason: 'Two pure repost chains are counted as hidden');
+      expect(feed.onlyMedia.value, isFalse, reason: 'Mirror notifier remains false when only hideReposts is on');
+
+      feed.setFilters(const FeedFilterOptions(onlyMedia: true, hideReposts: true));
+      expect(
+        feed.items.map((e) => e.id),
+        ['origPhoto', 'quotePhoto'],
+        reason: 'Combined AND filter keeps only non-repost chains with photos or GIFs',
+      );
+      expect(feed.hiddenCount.value, 3, reason: 'Counts origText and both pure reposts as hidden');
+      expect(feed.onlyMedia.value, isTrue, reason: 'Mirror notifier reflects onlyMedia state');
+
+      feed.setOnlyMedia(false);
+      await feed.resumeFilteredLoad();
+      expect(feed.pausedByLimit.value, isTrue, reason: 'Stops after 5 pure-repost pages');
+      expect(feed.rawHasMore, isTrue, reason: 'Cursor remains available for manual resume');
+
+      await feed.resumeFilteredLoad();
+      expect(feed.items.map((e) => e.id), contains('origLate'), reason: 'Resume finds original post on page 6');
+      expect(feed.pausedByLimit.value, isFalse, reason: 'Pause clears once a non-repost post is found');
+
+      feed.setFilters(FeedFilterOptions.none);
+      expect(feed.items, hasLength(11), reason: 'Clearing filters restores every fetched raw chain');
+      expect(feed.hiddenCount.value, 0, reason: 'Hidden count resets to zero');
+    });
+  });
+
+  group('FeedFilterOptions and hideReposts predicates', () {
+    test('Should track active state, activeCount, copyWith, and value equality', () {
+      const none = FeedFilterOptions.none;
+      const images = FeedFilterOptions(onlyMedia: true);
+      const noReposts = FeedFilterOptions(hideReposts: true);
+      const both = FeedFilterOptions(onlyMedia: true, hideReposts: true);
+
+      expect(none.isActive, isFalse, reason: 'Default options are inactive');
+      expect(none.activeCount, 0, reason: 'Zero active filters when none enabled');
+      expect(images.isActive, isTrue, reason: 'onlyMedia marks options active');
+      expect(images.activeCount, 1, reason: 'One active filter for onlyMedia');
+      expect(noReposts.activeCount, 1, reason: 'One active filter for hideReposts');
+      expect(both.activeCount, 2, reason: 'Two active filters when both enabled');
+      expect(images.copyWith(hideReposts: true), both, reason: 'copyWith preserves existing fields');
+      expect(both.hashCode, const FeedFilterOptions(onlyMedia: true, hideReposts: true).hashCode,
+          reason: 'Equal options share hashCode');
+    });
+
+    test('Should distinguish pure reposts from originals and quotes across all 4 filter modes', () {
+      final origText = _tweet('ot');
+      final origPhoto = _tweet('op', mediaTypes: ['photo']);
+      final origGif = _tweet('og', mediaTypes: ['animated_gif']);
+      final origVideo = _tweet('ov', mediaTypes: ['video']);
+      final quoteText = _tweet('qt', quoted: _tweet('innerText'));
+      final quotePhoto = _tweet('qp', quoted: _tweet('innerPhoto', mediaTypes: ['photo']));
+      final pureRepostText = _tweet('rtT', retweeted: _tweet('rInnerT'));
+      final pureRepostPhoto = _tweet('rtP', retweeted: _tweet('rInnerP', mediaTypes: ['photo']));
+      final repostOfQuotePhoto = _tweet(
+        'rtQP',
+        retweeted: _tweet('rInnerQ', quoted: _tweet('rQuotedP', mediaTypes: ['photo'])),
+      );
+
+      expect(isPureRepost(origText), isFalse, reason: 'Original post is not a pure repost');
+      expect(isPureRepost(quoteText), isFalse, reason: 'Quote post has author commentary, not a pure repost');
+      expect(isPureRepost(pureRepostText), isTrue, reason: 'Retweeted status marks a pure repost');
+      expect(isPureRepost(repostOfQuotePhoto), isTrue, reason: 'Repost of a quote post is still a pure repost');
+
+      const all = FeedFilterOptions.none;
+      const onlyMedia = FeedFilterOptions(onlyMedia: true);
+      const hideReposts = FeedFilterOptions(hideReposts: true);
+      const both = FeedFilterOptions(onlyMedia: true, hideReposts: true);
+
+      // All off: everything passes.
+      for (final tweet in [origText, origPhoto, origGif, origVideo, quoteText, quotePhoto, pureRepostText, pureRepostPhoto, repostOfQuotePhoto]) {
+        expect(tweetMatchesFeedFilters(tweet, all), isTrue, reason: 'Unfiltered mode keeps ${tweet.idStr}');
+      }
+
+      // Only images: matches existing v5.0.1 behavior.
+      expect(tweetMatchesFeedFilters(origText, onlyMedia), isFalse, reason: 'Text excluded in images-only mode');
+      expect(tweetMatchesFeedFilters(origVideo, onlyMedia), isFalse, reason: 'Video excluded in images-only mode');
+      expect(tweetMatchesFeedFilters(origPhoto, onlyMedia), isTrue, reason: 'Photo kept in images-only mode');
+      expect(tweetMatchesFeedFilters(origGif, onlyMedia), isTrue, reason: 'GIF kept in images-only mode');
+      expect(tweetMatchesFeedFilters(pureRepostPhoto, onlyMedia), isTrue, reason: 'Repost with photo kept in images-only mode');
+      expect(tweetMatchesFeedFilters(quotePhoto, onlyMedia), isTrue, reason: 'Quote with photo kept in images-only mode');
+      expect(tweetMatchesFeedFilters(repostOfQuotePhoto, onlyMedia), isTrue, reason: 'Repost of quote with photo kept in images-only mode');
+
+      // Only hideReposts: hides pure reposts, keeps all originals and quotes regardless of media.
+      expect(tweetMatchesFeedFilters(origText, hideReposts), isTrue, reason: 'Original text kept when hiding reposts');
+      expect(tweetMatchesFeedFilters(origVideo, hideReposts), isTrue, reason: 'Original video kept when hiding reposts');
+      expect(tweetMatchesFeedFilters(quoteText, hideReposts), isTrue, reason: 'Quote text kept when hiding reposts');
+      expect(tweetMatchesFeedFilters(quotePhoto, hideReposts), isTrue, reason: 'Quote photo kept when hiding reposts');
+      expect(tweetMatchesFeedFilters(pureRepostText, hideReposts), isFalse, reason: 'Pure repost text hidden');
+      expect(tweetMatchesFeedFilters(pureRepostPhoto, hideReposts), isFalse, reason: 'Pure repost photo hidden');
+      expect(tweetMatchesFeedFilters(repostOfQuotePhoto, hideReposts), isFalse, reason: 'Repost of quote hidden');
+
+      // Combined AND: non-repost AND (photo or GIF).
+      expect(tweetMatchesFeedFilters(origPhoto, both), isTrue, reason: 'Original photo passes combined filter');
+      expect(tweetMatchesFeedFilters(origGif, both), isTrue, reason: 'Original GIF passes combined filter');
+      expect(tweetMatchesFeedFilters(quotePhoto, both), isTrue, reason: 'Quote with photo passes combined filter');
+      expect(tweetMatchesFeedFilters(origText, both), isFalse, reason: 'Original text fails combined filter');
+      expect(tweetMatchesFeedFilters(origVideo, both), isFalse, reason: 'Original video fails combined filter');
+      expect(tweetMatchesFeedFilters(quoteText, both), isFalse, reason: 'Quote without image fails combined filter');
+      expect(tweetMatchesFeedFilters(pureRepostPhoto, both), isFalse, reason: 'Pure repost with photo fails combined filter');
+      expect(tweetMatchesFeedFilters(repostOfQuotePhoto, both), isFalse, reason: 'Repost of quote with photo fails combined filter');
+    });
+
+    test('Should evaluate chainMatchesFeedFilters per TweetChain', () {
+      const hideReposts = FeedFilterOptions(hideReposts: true);
+      const both = FeedFilterOptions(onlyMedia: true, hideReposts: true);
+
+      expect(chainMatchesFeedFilters(_chain('empty', const []), FeedFilterOptions.none), isTrue,
+          reason: 'Empty chain passes when no filters are active');
+      expect(chainMatchesFeedFilters(_chain('empty', const []), hideReposts), isFalse,
+          reason: 'Empty chain fails when a filter is active');
+      expect(
+        chainMatchesFeedFilters(_chain('rtOnly', [_tweet('rt', retweeted: _tweet('inner', mediaTypes: ['photo']))]), hideReposts),
+        isFalse,
+        reason: 'Chain containing only a pure repost is filtered out',
+      );
+      expect(
+        chainMatchesFeedFilters(
+          _chain('mixedOrig', [_tweet('rt', retweeted: _tweet('inner')), _tweet('orig')]),
+          hideReposts,
+        ),
+        isTrue,
+        reason: 'Chain with a non-repost tweet passes hideReposts',
+      );
+      expect(
+        chainMatchesFeedFilters(
+          _chain('mixedNoOrigMedia', [_tweet('rt', retweeted: _tweet('inner', mediaTypes: ['photo'])), _tweet('orig')]),
+          both,
+        ),
+        isFalse,
+        reason: 'Chain where only the repost has a photo fails combined AND filter',
+      );
+      expect(
+        chainMatchesFeedFilters(
+          _chain('mixedOrigMedia', [_tweet('rt', retweeted: _tweet('inner')), _tweet('origPhoto', mediaTypes: ['photo'])]),
+          both,
+        ),
+        isTrue,
+        reason: 'Chain where an original tweet has a photo passes combined AND filter',
+      );
+    });
+  });
+
+  group('PrefService persistence and FeedFilterStore', () {
+    test('Should persist hideReposts independently and stay compatible with legacy onlyMedia config', () async {
+      final prefs = PrefServiceCache(defaults: const {});
+      // Simulate existing v5.0.1 preference with only feeds.only_media present.
+      await prefs.set<String>(optionOnlyMediaFeeds, '["-1","for_you"]');
+
+      expect(readFeedFilters(prefs, '-1'), const FeedFilterOptions(onlyMedia: true),
+          reason: 'Legacy onlyMedia key loads with hideReposts defaulting to false');
+      expect(isHideRepostsEnabled(prefs, '-1'), isFalse, reason: 'Unset hideReposts defaults to false');
+
+      await setHideRepostsEnabled(prefs, '-1', true);
+      await setHideRepostsEnabled(prefs, communityOnlyMediaKey('42'), true);
+
+      expect(readOnlyMediaKeys(prefs), {'-1', 'for_you'}, reason: 'Updating hideReposts never clobbers onlyMedia');
+      expect(readHideRepostsKeys(prefs), {'-1', 'community:42'}, reason: 'Both hideReposts keys persist independently');
+      expect(
+        readFeedFilters(prefs, '-1'),
+        const FeedFilterOptions(onlyMedia: true, hideReposts: true),
+        reason: 'Combined options reflect both independent pref sets',
+      );
+
+      await setHideRepostsEnabled(prefs, '-1', false);
+      expect(isHideRepostsEnabled(prefs, '-1'), isFalse, reason: 'Disabling removes only target feed key');
+      expect(isHideRepostsEnabled(prefs, 'community:42'), isTrue, reason: 'Other feed keys remain enabled');
+
+      await prefs.set<String>(optionHideRepostsFeeds, 'not-json');
+      expect(readHideRepostsKeys(prefs), isEmpty, reason: 'Malformed hideReposts JSON falls back safely');
+    });
+
+    test('Should update, clear, and reload orthogonal flags via FeedFilterStore', () async {
+      final prefs = PrefServiceCache(defaults: const {});
+      final store = FeedFilterStore(prefs: prefs, key: listOnlyMediaKey('7'));
+      addTearDown(store.destroy);
+
+      expect(store.state, FeedFilterOptions.none, reason: 'Starts with no active filters');
+      await store.toggleHideReposts();
+      expect(store.state, const FeedFilterOptions(hideReposts: true), reason: 'Toggle enables hideReposts only');
+      await store.toggleOnlyMedia();
+      expect(store.state, const FeedFilterOptions(onlyMedia: true, hideReposts: true),
+          reason: 'Second toggle enables onlyMedia alongside hideReposts');
+
+      final reloaded = FeedFilterStore(prefs: prefs, key: listOnlyMediaKey('7'));
+      addTearDown(reloaded.destroy);
+      expect(reloaded.state, const FeedFilterOptions(onlyMedia: true, hideReposts: true),
+          reason: 'Reloaded store reads both persisted flags');
+
+      await store.clearAll();
+      expect(readFeedFilters(prefs, listOnlyMediaKey('7')), FeedFilterOptions.none,
+          reason: 'clearAll resets both persisted flags');
+    });
+  });
+
+  group('ShownFeedModel hideReposts projection and cap', () {
+    test('Should filter reposts without mutating underlying ShownFeed and pause after 5 pages', () async {
+      final chunk = SharedSearchFeedChunk([account('a')], includeReplies: true, includeRetweets: true);
+      final base = DateTime(2026, 12, 29, 12);
+      final initialRt = _chain(
+        'rt0',
+        [_tweet('rt0', retweeted: _tweet('inner0', mediaTypes: ['photo']), createdAt: base)],
+      );
+      final nextPages = <(String, String), CachedPage>{
+        for (var i = 1; i <= 5; i++)
+          (chunk.hash, 'c$i'): CachedPage(
+            [
+              _chain(
+                'rt$i',
+                [_tweet('rt$i', retweeted: _tweet('inner$i'), createdAt: base.subtract(Duration(minutes: i)))],
+              ),
+            ],
+            'c${i + 1}',
+          ),
+        (chunk.hash, 'c6'): CachedPage(
+          [_chain('q6', [_tweet('q6', quoted: _tweet('qp6', mediaTypes: ['photo']), createdAt: base.subtract(const Duration(minutes: 6)))])],
+          null,
+        ),
+      };
+      final cache = _MemoryFeedCache(
+        pages: {chunk.hash: [CachedPage([initialRt], 'c1')]},
+        nextPages: nextPages,
+      );
+      final model = ShownFeedModel(
+        cache: cache,
+        chunks: [chunk],
+        onAuthors: (_) {},
+        send: (_) async => checkStatusCode(xResponse(200)),
+      );
+      addTearDown(model.destroy);
+      await model.open();
+
+      model.setFilters(const FeedFilterOptions(onlyMedia: true, hideReposts: true));
+      expect(model.state.visiblePosts, isEmpty, reason: 'Pure repost with photo is hidden when hideReposts is on');
+      expect(model.state.hiddenCount, 1, reason: 'Counts hidden pure repost');
+      expect(model.feed.shown, hasLength(1), reason: 'Underlying ShownFeed stays unfiltered');
+
+      await model.loadMore();
+      expect(model.state.visiblePosts, isEmpty, reason: 'Pages 1-5 only contained pure reposts');
+      expect(model.state.pausedByLimit, isTrue, reason: 'Respects maxAutoPagesPerLoad cap');
+      expect(model.state.hiddenCount, 6, reason: 'Counts initial plus 5 fetched repost pages');
+
+      await model.loadMore();
+      expect(model.state.visiblePosts.map((c) => c.id), ['q6'], reason: 'Manual resume reveals quote with photo on page 6');
+      expect(model.state.pausedByLimit, isFalse, reason: 'Pause clears once a matching post is shown');
+
+      model.setFilters(FeedFilterOptions.none);
+      expect(model.state.visiblePosts, hasLength(7), reason: 'Clearing filters restores every cached/fetched chain');
+    });
   });
 }

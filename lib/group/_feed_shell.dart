@@ -39,7 +39,7 @@ class GroupFeedShell extends StatefulWidget {
 
 class _GroupFeedShellState extends State<GroupFeedShell> with AutomaticKeepAliveClientMixin<GroupFeedShell> {
   late final GroupModel _groupModel;
-  late OnlyMediaStore _onlyMediaStore;
+  late FeedFilterStore _filterStore;
   final FeedRefreshController _feedRefreshController = FeedRefreshController();
   final ShownFeedHolder _shownFeed = ShownFeedHolder();
   // Cached refs captured in didChangeDependencies — accessing the InheritedWidget
@@ -57,7 +57,7 @@ class _GroupFeedShellState extends State<GroupFeedShell> with AutomaticKeepAlive
   void initState() {
     super.initState();
     _groupModel = GroupModel(widget.groupId)..loadGroup();
-    _onlyMediaStore = OnlyMediaStore(
+    _filterStore = FeedFilterStore(
       prefs: PrefService.of(context, listen: false),
       key: widget.onlyMediaKey ?? widget.groupId,
     );
@@ -69,8 +69,8 @@ class _GroupFeedShellState extends State<GroupFeedShell> with AutomaticKeepAlive
     final oldKey = oldWidget.onlyMediaKey ?? oldWidget.groupId;
     final newKey = widget.onlyMediaKey ?? widget.groupId;
     if (oldKey != newKey) {
-      _onlyMediaStore.destroy();
-      _onlyMediaStore = OnlyMediaStore(
+      _filterStore.destroy();
+      _filterStore = FeedFilterStore(
         prefs: PrefService.of(context, listen: false),
         key: newKey,
       );
@@ -102,7 +102,7 @@ class _GroupFeedShellState extends State<GroupFeedShell> with AutomaticKeepAlive
   void dispose() {
     _subscriptionsModel?.removeReloadListener(_callbackKey);
     _groupsModel?.removeReloadListener(_callbackKey);
-    _onlyMediaStore.destroy();
+    _filterStore.destroy();
     _shownFeed.dispose();
     super.dispose();
   }
@@ -117,7 +117,7 @@ class _GroupFeedShellState extends State<GroupFeedShell> with AutomaticKeepAlive
           providers: [
             Provider<FeedRefreshController>.value(value: _feedRefreshController),
             Provider<ShownFeedHolder>.value(value: _shownFeed),
-            Provider<OnlyMediaStore>.value(value: _onlyMediaStore),
+            Provider<FeedFilterStore>.value(value: _filterStore),
             InheritedProvider<FeedScrollController>.value(value: widget.scrollController),
           ],
           child: StatusBarCover(
@@ -154,9 +154,17 @@ List<Widget> defaultGroupActions(
   FeedScrollController? scrollToTopController,
   bool showMore = true,
   bool showOnlyMedia = true,
+  bool compactFilters = true,
 }) {
   return [
-    if (showOnlyMedia) const OnlyMediaToggleButton(),
+    if (showOnlyMedia) ...[
+      if (compactFilters)
+        const FeedFilterMenuButton()
+      else ...[
+        const OnlyMediaToggleButton(),
+        const HideRepostsToggleButton(),
+      ],
+    ],
     if (showMore)
       DiscButton(
         icon: Icons.more_horiz,

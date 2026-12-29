@@ -1,51 +1,68 @@
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_triple/flutter_triple.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:quax/database/entities.dart';
 import 'package:quax/generated/l10n.dart';
 import 'package:quax/group/group_model.dart';
 import 'package:quax/tweet/media_filter.dart';
+import 'package:quax/tweet/media_filter_widgets.dart';
 import 'package:quax/ui/list_sheet.dart';
 
+Widget _sectionLabel(BuildContext context, String label) => Container(
+  alignment: AlignmentDirectional.centerStart,
+  margin: const EdgeInsets.only(top: 8, bottom: 4, left: 20, right: 20),
+  child: Text(
+    label,
+    style: Theme.of(context).textTheme.labelMedium?.copyWith(
+      color: Theme.of(context).colorScheme.primary,
+      fontWeight: FontWeight.w600,
+    ),
+  ),
+);
+
 void showFeedSettings(BuildContext context, GroupModel model) {
-  final onlyMedia = context.read<OnlyMediaStore?>();
+  final filters = context.read<FeedFilterStore?>();
   showListSheet<void>(context, (context) {
+    final l10n = L10n.of(context);
     return ListSheet(
-      title: L10n.of(context).filters,
+      title: l10n.filters,
       children: [
+        if (filters != null) ...[
+          _sectionLabel(context, l10n.feed_display_filters),
+          Container(
+            alignment: AlignmentDirectional.centerStart,
+            margin: const EdgeInsets.only(bottom: 4, left: 20, right: 20),
+            child: Text(
+              l10n.feed_display_filters_hint,
+              style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
+            ),
+          ),
+          FeedFilterSwitches(store: filters),
+          const Divider(height: 24),
+        ],
+        _sectionLabel(context, l10n.feed_fetch_options),
         Container(
-          alignment: Alignment.centerLeft,
-          margin: const EdgeInsets.only(bottom: 8, left: 24, right: 24),
+          alignment: AlignmentDirectional.centerStart,
+          margin: const EdgeInsets.only(bottom: 8, left: 20, right: 20),
           child: Text(
-            L10n.of(context).note_due_to_a_twitter_limitation_not_all_tweets_may_be_included,
+            l10n.note_due_to_a_twitter_limitation_not_all_tweets_may_be_included,
             style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
           ),
         ),
-        if (onlyMedia != null)
-          ScopedBuilder<OnlyMediaStore, bool>(
-            store: onlyMedia,
-            onState: (_, enabled) => SwitchListTile(
-              title: Text(L10n.of(context).images_only),
-              value: enabled,
-              onChanged: (value) async {
-                await onlyMedia.setEnabled(value);
-              },
-            ),
-          ),
         ScopedBuilder<GroupModel, SubscriptionGroupGet>(
           store: model,
           onState: (_, state) {
             return Column(
               children: [
                 SwitchListTile(
-                  title: Text(L10n.of(context).include_replies),
+                  title: Text(l10n.include_replies),
                   value: model.state.includeReplies,
                   onChanged: (value) async {
                     await model.toggleSubscriptionGroupIncludeReplies(value);
                   },
                 ),
                 SwitchListTile(
-                  title: Text(L10n.of(context).include_retweets),
+                  title: Text(l10n.include_retweets),
                   value: model.state.includeRetweets,
                   onChanged: (value) async {
                     await model.toggleSubscriptionGroupIncludeRetweets(value);
@@ -53,7 +70,7 @@ void showFeedSettings(BuildContext context, GroupModel model) {
                 ),
                 if (state.isMainFeed)
                   SwitchListTile(
-                    title: Text(L10n.of(context).include_accounts_in_groups),
+                    title: Text(l10n.include_accounts_in_groups),
                     value: state.includeGroupMembers,
                     onChanged: (value) async {
                       await model.toggleMainFeedIncludeGroupMembers(value);

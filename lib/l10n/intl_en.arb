@@ -117,6 +117,10 @@
   "@clear": {
     "description": "Accessibility label of the button that empties the search field (verb)"
   },
+  "clear_filters": "Clear filters",
+  "@clear_filters": {
+    "description": "Action to turn off active local feed display filters"
+  },
   "clickToShowMore": "Show more",
   "@clickToShowMore": {},
   "close": "Close",
@@ -333,6 +337,24 @@
   "@favorites": {},
   "feed_contains_unrelated_tweets": "Your feed seems to contain posts from people you do not follow. This is a known bug on 𝕏's side. To fix it, try to log out from your current account and log in with another account.",
   "@feed_contains_unrelated_tweets": {},
+  "feed_display_filters": "Display filters",
+  "@feed_display_filters": {
+    "description": "Title for instant client-side feed display filters"
+  },
+  "feed_display_filters_hint": "Applied locally right away with no extra requests.",
+  "@feed_display_filters_hint": {},
+  "feed_fetch_options": "Fetch options (X API)",
+  "@feed_fetch_options": {
+    "description": "Section header separating native API query options from local display filters"
+  },
+  "feed_filters_hidden_count": "{count, plural, one{1 post hidden by filters} other{{count} posts hidden by filters}}",
+  "@feed_filters_hidden_count": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "feed_issue_detected": "Feed issue detected",
   "@feed_issue_detected": {},
   "filters": "Filters",
@@ -394,6 +416,20 @@
   "@hide_release_notes": {
     "description": "Accessibility label of the button that hides the release notes post"
   },
+  "hide_reposts": "Hide reposts",
+  "@hide_reposts": {
+    "description": "Filter toggle that hides pure reposts while keeping original and quote posts"
+  },
+  "hide_reposts_description": "Hide pure reposts locally; keep originals and quotes",
+  "@hide_reposts_description": {},
+  "hide_reposts_hidden_count": "{count, plural, one{1 repost hidden} other{{count} reposts hidden}}",
+  "@hide_reposts_hidden_count": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "hide_sensitive_tweets": "Hide sensitive posts",
   "@hide_sensitive_tweets": {},
   "home": "Home",
@@ -424,6 +460,8 @@
   "@images_only": {
     "description": "Filter toggle that keeps only posts containing photos or GIFs"
   },
+  "images_only_description": "Keep photos and GIFs locally; exclude videos",
+  "@images_only_description": {},
   "images_only_hidden_count": "{count, plural, one{1 post without images hidden} other{{count} posts without images hidden}}",
   "@images_only_hidden_count": {
     "placeholders": {
@@ -674,8 +712,12 @@
   "@no_members_yet": {},
   "no_photos": "No photos",
   "@no_photos": {},
+  "no_posts_matching_filters": "No posts matching current filters",
+  "@no_posts_matching_filters": {},
   "no_posts_with_images": "No posts with images found",
   "@no_posts_with_images": {},
+  "no_posts_without_reposts": "No original or quote posts found",
+  "@no_posts_without_reposts": {},
   "no_results": "No results",
   "@no_results": {},
   "no_results_for": "No results for:",

@@ -51,18 +51,18 @@ class _XListBody extends StatefulWidget {
 
 class _XListBodyState extends State<_XListBody> {
   late final _tweets = TimelinePagination((cursor) => Twitter.getListTweets(widget.loaded.list.id, cursor: cursor));
-  late final OnlyMediaStore _onlyMedia;
-  late final Disposer _stopObservingOnlyMedia;
+  late final FeedFilterStore _filters;
+  late final Disposer _stopObservingFilters;
 
   @override
   void initState() {
     super.initState();
-    _onlyMedia = OnlyMediaStore(
+    _filters = FeedFilterStore(
       prefs: PrefService.of(context, listen: false),
       key: listOnlyMediaKey(widget.loaded.list.id),
     );
-    _tweets.feed.setOnlyMedia(_onlyMedia.state);
-    _stopObservingOnlyMedia = _onlyMedia.observer(onState: _tweets.feed.setOnlyMedia);
+    _tweets.feed.setFilters(_filters.state);
+    _stopObservingFilters = _filters.observer(onState: _tweets.feed.setFilters);
     if (widget.showMembers) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) openListMembers(context, widget.loaded);
@@ -72,8 +72,8 @@ class _XListBodyState extends State<_XListBody> {
 
   @override
   void dispose() {
-    _stopObservingOnlyMedia();
-    _onlyMedia.destroy();
+    _stopObservingFilters();
+    _filters.destroy();
     _tweets.dispose();
     super.dispose();
   }
@@ -88,9 +88,10 @@ class _XListBodyState extends State<_XListBody> {
           bannerUrl: list.bannerUrl,
           innerBoxIsScrolled: innerBoxIsScrolled,
           actions: [
+            OnlyMediaToggleButton(store: _filters),
             Padding(
               padding: const EdgeInsetsDirectional.only(end: 8),
-              child: OnlyMediaToggleButton(store: _onlyMedia),
+              child: HideRepostsToggleButton(store: _filters),
             ),
           ],
         ),

@@ -3,39 +3,69 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:quax/generated/l10n.dart';
 import 'package:quax/tweet/media_filter.dart';
+import 'package:quax/ui/list_sheet.dart';
 import 'package:quax/ui/pills.dart';
+
+String filteredHiddenMessage(L10n l10n, FeedFilterOptions filters, int hiddenCount) {
+  if (filters.onlyMedia && filters.hideReposts) {
+    return l10n.feed_filters_hidden_count(hiddenCount);
+  }
+  if (filters.hideReposts) {
+    return l10n.hide_reposts_hidden_count(hiddenCount);
+  }
+  return l10n.images_only_hidden_count(hiddenCount);
+}
+
+String filteredEmptyMessage(L10n l10n, FeedFilterOptions filters) {
+  if (filters.onlyMedia && filters.hideReposts) {
+    return l10n.no_posts_matching_filters;
+  }
+  if (filters.hideReposts) {
+    return l10n.no_posts_without_reposts;
+  }
+  return l10n.no_posts_with_images;
+}
+
+IconData filteredNoticeIcon(FeedFilterOptions filters) {
+  if (filters.onlyMedia && filters.hideReposts) return Icons.filter_alt_outlined;
+  if (filters.hideReposts) return Icons.repeat;
+  return Icons.photo_library_outlined;
+}
+
+ButtonStyle _activeDiscStyle(BuildContext context) {
+  final colors = Theme.of(context).colorScheme;
+  return discStyle(context).copyWith(
+    backgroundColor: WidgetStatePropertyAll(colors.primary),
+    foregroundColor: WidgetStatePropertyAll(colors.onPrimary),
+  );
+}
 
 /// App-bar toggle button for the "Images only" filter, highlighted in primary color when active.
 class OnlyMediaToggleButton extends StatelessWidget {
-  final OnlyMediaStore? store;
+  final FeedFilterStore? store;
 
   const OnlyMediaToggleButton({super.key, this.store});
 
   @override
   Widget build(BuildContext context) {
-    final target = store ?? context.read<OnlyMediaStore?>();
+    final target = store ?? context.read<FeedFilterStore?>();
     if (target == null) return const SizedBox.shrink();
 
-    return ScopedBuilder<OnlyMediaStore, bool>(
-      key: ValueKey(target.key),
+    return ScopedBuilder<FeedFilterStore, FeedFilterOptions>(
+      key: ValueKey('${target.key}-images'),
       store: target,
-      onState: (context, enabled) {
-        final colors = Theme.of(context).colorScheme;
+      onState: (context, filters) {
+        final enabled = filters.onlyMedia;
         final label = L10n.of(context).images_only;
         return Tooltip(
           message: label,
           child: IconButton(
-            onPressed: () => target.toggle(),
+            onPressed: () => target.toggleOnlyMedia(),
             icon: Icon(
               enabled ? Icons.photo_library : Icons.photo_library_outlined,
               semanticLabel: label,
             ),
-            style: enabled
-                ? discStyle(context).copyWith(
-                    backgroundColor: WidgetStatePropertyAll(colors.primary),
-                    foregroundColor: WidgetStatePropertyAll(colors.onPrimary),
-                  )
-                : discStyle(context),
+            style: enabled ? _activeDiscStyle(context) : discStyle(context),
           ),
         );
       },
@@ -43,8 +73,176 @@ class OnlyMediaToggleButton extends StatelessWidget {
   }
 }
 
-/// Notice shown when "Images only" hides posts — distinguishes a paused auto-fetch cap from end-of-feed.
+/// App-bar toggle button for the "Hide reposts" filter, highlighted in primary color when active.
+class HideRepostsToggleButton extends StatelessWidget {
+  final FeedFilterStore? store;
+
+  const HideRepostsToggleButton({super.key, this.store});
+
+  @override
+  Widget build(BuildContext context) {
+    final target = store ?? context.read<FeedFilterStore?>();
+    if (target == null) return const SizedBox.shrink();
+
+    return ScopedBuilder<FeedFilterStore, FeedFilterOptions>(
+      key: ValueKey('${target.key}-reposts'),
+      store: target,
+      onState: (context, filters) {
+        final enabled = filters.hideReposts;
+        final label = L10n.of(context).hide_reposts;
+        return Tooltip(
+          message: label,
+          child: IconButton(
+            onPressed: () => target.toggleHideReposts(),
+            icon: Icon(Icons.repeat, semanticLabel: label),
+            style: enabled ? _activeDiscStyle(context) : discStyle(context),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Compact app-bar filter button with active-count badge that opens a quick dual-toggle sheet.
+/// Keeps narrow 360dp group/following app bars from crowding the feed title.
+class FeedFilterMenuButton extends StatelessWidget {
+  final FeedFilterStore? store;
+
+  const FeedFilterMenuButton({super.key, this.store});
+
+  @override
+  Widget build(BuildContext context) {
+    final target = store ?? context.read<FeedFilterStore?>();
+    if (target == null) return const SizedBox.shrink();
+
+    return ScopedBuilder<FeedFilterStore, FeedFilterOptions>(
+      key: ValueKey('${target.key}-menu'),
+      store: target,
+      onState: (context, filters) {
+        final count = filters.activeCount;
+        final isActive = count > 0;
+        final colors = Theme.of(context).colorScheme;
+        final label = L10n.of(context).feed_display_filters;
+        return Stack(
+          clipBehavior: Clip.none,
+          alignment: Alignment.center,
+          children: [
+            Tooltip(
+              message: label,
+              child: IconButton(
+                onPressed: () => showFeedFiltersSheet(context, target),
+                icon: Icon(
+                  isActive ? Icons.filter_alt : Icons.filter_alt_outlined,
+                  semanticLabel: label,
+                ),
+                style: isActive ? _activeDiscStyle(context) : discStyle(context),
+              ),
+            ),
+            if (isActive)
+              PositionedDirectional(
+                top: 4,
+                end: 4,
+                child: IgnorePointer(
+                  child: ExcludeSemantics(
+                    child: Container(
+                      constraints: const BoxConstraints(minWidth: 16, minHeight: 16),
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      decoration: BoxDecoration(
+                        color: colors.primaryContainer,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: colors.surface, width: 1.5),
+                      ),
+                      alignment: Alignment.center,
+                      child: Text(
+                        '$count',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: colors.onPrimaryContainer,
+                          height: 1.0,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// Reusable pair of instant local display filter switches ("Images only" and "Hide reposts").
+class FeedFilterSwitches extends StatelessWidget {
+  final FeedFilterStore store;
+
+  const FeedFilterSwitches({super.key, required this.store});
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    return ScopedBuilder<FeedFilterStore, FeedFilterOptions>(
+      store: store,
+      onState: (_, filters) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SwitchListTile(
+            secondary: Icon(filters.onlyMedia ? Icons.photo_library : Icons.photo_library_outlined),
+            title: Text(l10n.images_only),
+            subtitle: Text(l10n.images_only_description),
+            value: filters.onlyMedia,
+            onChanged: (value) => store.setOnlyMedia(value),
+          ),
+          SwitchListTile(
+            secondary: const Icon(Icons.repeat),
+            title: Text(l10n.hide_reposts),
+            subtitle: Text(l10n.hide_reposts_description),
+            value: filters.hideReposts,
+            onChanged: (value) => store.setHideReposts(value),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Opens a lightweight bottom sheet with instant toggles for both local feed display filters.
+void showFeedFiltersSheet(BuildContext context, FeedFilterStore store) {
+  showListSheet<void>(context, (sheetContext) {
+    final l10n = L10n.of(sheetContext);
+    return ScopedBuilder<FeedFilterStore, FeedFilterOptions>(
+      store: store,
+      onState: (_, filters) => ListSheet(
+        title: l10n.feed_display_filters,
+        footer: filters.isActive
+            ? ListTile(
+                leading: const Icon(Icons.filter_alt_off_outlined),
+                title: Text(l10n.clear_filters),
+                onTap: () => store.clearAll(),
+              )
+            : null,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: Text(
+                l10n.feed_display_filters_hint,
+                style: TextStyle(color: Theme.of(sheetContext).colorScheme.onSurfaceVariant),
+              ),
+            ),
+          ),
+          FeedFilterSwitches(store: store),
+        ],
+      ),
+    );
+  });
+}
+
+/// Notice shown when local feed filters hide posts — distinguishes a paused auto-fetch cap from end-of-feed.
 class MediaFilterNotice extends StatelessWidget {
+  final FeedFilterOptions filters;
   final int hiddenCount;
   final bool hasMore;
   final bool pausedByLimit;
@@ -52,6 +250,7 @@ class MediaFilterNotice extends StatelessWidget {
 
   const MediaFilterNotice({
     super.key,
+    this.filters = const FeedFilterOptions(onlyMedia: true),
     required this.hiddenCount,
     required this.hasMore,
     required this.pausedByLimit,
@@ -69,12 +268,12 @@ class MediaFilterNotice extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.photo_library_outlined, size: 32, color: colors.onSurfaceVariant),
+          Icon(filteredNoticeIcon(filters), size: 32, color: colors.onSurfaceVariant),
           const SizedBox(height: 8),
           Text(
             canLoadMore
-                ? l10n.images_only_hidden_count(hiddenCount)
-                : l10n.no_posts_with_images,
+                ? filteredHiddenMessage(l10n, filters, hiddenCount)
+                : filteredEmptyMessage(l10n, filters),
             textAlign: TextAlign.center,
             style: TextStyle(color: colors.onSurfaceVariant),
           ),

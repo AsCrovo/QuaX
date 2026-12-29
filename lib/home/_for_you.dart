@@ -27,8 +27,8 @@ class _ForYouTweetsState extends State<ForYouTweets> with AutomaticKeepAliveClie
   static const int pageSize = 20;
   int loadTweetsCounter = 0;
   late final StreamSubscription<void> _accountsChanges;
-  OnlyMediaStore? _onlyMediaStore;
-  Disposer? _stopObservingOnlyMedia;
+  FeedFilterStore? _filterStore;
+  Disposer? _stopObservingFilters;
 
   @override
   bool get wantKeepAlive => true;
@@ -42,20 +42,20 @@ class _ForYouTweetsState extends State<ForYouTweets> with AutomaticKeepAliveClie
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final store = context.read<OnlyMediaStore?>();
-    if (!identical(store, _onlyMediaStore)) {
-      _stopObservingOnlyMedia?.call();
-      _onlyMediaStore = store;
+    final store = context.read<FeedFilterStore?>();
+    if (!identical(store, _filterStore)) {
+      _stopObservingFilters?.call();
+      _filterStore = store;
       if (store != null) {
-        widget.feed.setOnlyMedia(store.state);
-        _stopObservingOnlyMedia = store.observer(onState: widget.feed.setOnlyMedia);
+        widget.feed.setFilters(store.state);
+        _stopObservingFilters = store.observer(onState: widget.feed.setFilters);
       }
     }
   }
 
   @override
   void dispose() {
-    _stopObservingOnlyMedia?.call();
+    _stopObservingFilters?.call();
     _accountsChanges.cancel();
     super.dispose();
   }

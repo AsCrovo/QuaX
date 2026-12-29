@@ -1,5 +1,13 @@
 [
   {
+    "version": "5.0.2",
+    "notes": [
+      "Added Hide reposts instant client-side filter (hides pure reposts while keeping original posts and quotes) across Groups, Following, For you, Lists, Communities, and Saved",
+      "Combined Images only and Hide reposts orthogonally (AND) with independent per-feed PrefService persistence and accurate hidden/empty notices",
+      "Consolidated group/following app-bar filters into a compact badged button with quick dual-toggle sheet for narrow 360dp screens, and separated display filters from X API fetch options in feed settings"
+    ]
+  },
+  {
     "version": "5.0.1",
     "notes": [
       "Added Images only filter (photos and GIFs, excluding videos; keeping reposts and quotes with images) across Groups, Following, For you, Lists, Communities, and Saved",

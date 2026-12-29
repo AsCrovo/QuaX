@@ -58,24 +58,24 @@ class _CommunityBody extends StatefulWidget {
 
 class _CommunityBodyState extends State<_CommunityBody> {
   late final _top = TimelinePagination((cursor) => Twitter.getCommunityTweets(widget.community.id, cursor: cursor));
-  late final OnlyMediaStore _onlyMedia;
-  late final Disposer _stopObservingOnlyMedia;
+  late final FeedFilterStore _filters;
+  late final Disposer _stopObservingFilters;
 
   @override
   void initState() {
     super.initState();
-    _onlyMedia = OnlyMediaStore(
+    _filters = FeedFilterStore(
       prefs: PrefService.of(context, listen: false),
       key: communityOnlyMediaKey(widget.community.id),
     );
-    _top.feed.setOnlyMedia(_onlyMedia.state);
-    _stopObservingOnlyMedia = _onlyMedia.observer(onState: _top.feed.setOnlyMedia);
+    _top.feed.setFilters(_filters.state);
+    _stopObservingFilters = _filters.observer(onState: _top.feed.setFilters);
   }
 
   @override
   void dispose() {
-    _stopObservingOnlyMedia();
-    _onlyMedia.destroy();
+    _stopObservingFilters();
+    _filters.destroy();
     _top.dispose();
     super.dispose();
   }
@@ -95,9 +95,10 @@ class _CommunityBodyState extends State<_CommunityBody> {
             bannerUrl: community.bannerUrl,
             innerBoxIsScrolled: innerBoxIsScrolled,
             actions: [
+              OnlyMediaToggleButton(store: _filters),
               Padding(
                 padding: const EdgeInsetsDirectional.only(end: 8),
-                child: OnlyMediaToggleButton(store: _onlyMedia),
+                child: HideRepostsToggleButton(store: _filters),
               ),
             ],
           ),

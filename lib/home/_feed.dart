@@ -78,8 +78,12 @@ class _FeedScreenState extends State<FeedScreen> {
       onlyMediaKey: onlyMediaKey,
       titleBuilder: (_) =>
           FeedPicker(feeds: feeds, shown: shown, onPicked: (feed) => _shownFeed.showInMainFeed(feed.id)),
-      actionsBuilder: (context) =>
-          defaultGroupActions(context, model: context.read<GroupModel>(), showMore: id != null),
+      actionsBuilder: (context) => defaultGroupActions(
+        context,
+        model: context.read<GroupModel>(),
+        showMore: id != null,
+        compactFilters: id != null,
+      ),
       bodyBuilder: (context) => id == null
           ? ForYouTweets(_feedController)
           : SubscriptionGroupScreenContent(id: id),

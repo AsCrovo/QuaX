@@ -38,8 +38,8 @@ class SubscriptionGroupFeed extends StatefulWidget {
 
 class _SubscriptionGroupFeedState extends State<SubscriptionGroupFeed> {
   late final ShownFeedModel _model;
-  OnlyMediaStore? _onlyMediaStore;
-  Disposer? _stopObservingOnlyMedia;
+  FeedFilterStore? _filterStore;
+  Disposer? _stopObservingFilters;
   String? _position;
   bool _ready = false;
 
@@ -62,20 +62,20 @@ class _SubscriptionGroupFeedState extends State<SubscriptionGroupFeed> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final store = context.read<OnlyMediaStore?>();
-    if (!identical(store, _onlyMediaStore)) {
-      _stopObservingOnlyMedia?.call();
-      _onlyMediaStore = store;
+    final store = context.read<FeedFilterStore?>();
+    if (!identical(store, _filterStore)) {
+      _stopObservingFilters?.call();
+      _filterStore = store;
       if (store != null) {
-        _model.setOnlyMedia(store.state);
-        _stopObservingOnlyMedia = store.observer(onState: _model.setOnlyMedia);
+        _model.setFilters(store.state);
+        _stopObservingFilters = store.observer(onState: _model.setFilters);
       }
     }
   }
 
   @override
   void dispose() {
-    _stopObservingOnlyMedia?.call();
+    _stopObservingFilters?.call();
     super.dispose();
   }
 

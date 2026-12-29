@@ -18,6 +18,7 @@ import 'package:quax/group/unrelated_tweets_warning.dart';
 import 'package:quax/release_notes/release_notes_banner.dart';
 import 'package:quax/release_notes/release_notes_model.dart';
 import 'package:quax/tweet/conversation.dart';
+import 'package:quax/tweet/media_filter.dart';
 import 'package:quax/tweet/media_filter_widgets.dart';
 import 'package:quax/tweet/top_item.dart';
 import 'package:quax/tweet/tweet_card_style.dart';
@@ -67,7 +68,7 @@ class _FeedTweetListState extends State<FeedTweetList> {
   /// Index of the post laid out first, the newer ones above it built only once scrolled to.
   int _anchor = 0;
   bool _anchorPlaced = false;
-  bool? _lastOnlyMedia;
+  FeedFilterOptions? _lastFilters;
 
   @override
   void didChangeDependencies() {
@@ -199,7 +200,7 @@ class _FeedTweetListState extends State<FeedTweetList> {
   Widget _content(ShownFeedView view) {
     // The list opens once it is built from the cache
     if (view.feed.generation == 0) return const TweetsSkeletonPage();
-    if (_lastOnlyMedia != null && _lastOnlyMedia != view.onlyMedia) {
+    if (_lastFilters != null && _lastFilters != view.filters) {
       _anchor = 0;
       _centerKey = UniqueKey();
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -208,7 +209,7 @@ class _FeedTweetListState extends State<FeedTweetList> {
         }
       });
     }
-    _lastOnlyMedia = view.onlyMedia;
+    _lastFilters = view.filters;
     _placeAnchorOnce(view.visiblePosts);
     return RefreshIndicator(
       key: _refreshKey,
@@ -227,7 +228,7 @@ class _FeedTweetListState extends State<FeedTweetList> {
   Widget _scrollView(ShownFeedView view) {
     final posts = view.visiblePosts;
     if (posts.isEmpty) {
-      if (view.onlyMedia && view.feed.shown.isNotEmpty) {
+      if (view.hasActiveFilters && view.feed.shown.isNotEmpty) {
         if (view.feed.hasMore && !view.pausedByLimit && !view.loadingMore && view.bottomError == null) {
           WidgetsBinding.instance.addPostFrameCallback((_) => widget.model.loadMore());
         }
@@ -322,8 +323,9 @@ class _BottomOfFeed extends StatelessWidget {
     if (view.loadingMore) {
       return const Column(children: [TweetSeparator(), NextTweetsSkeleton()]);
     }
-    if (view.onlyMedia && view.pausedByLimit && view.feed.hasMore) {
+    if (view.hasActiveFilters && view.pausedByLimit && view.feed.hasMore) {
       return MediaFilterNotice(
+        filters: view.filters,
         hiddenCount: view.hiddenCount,
         hasMore: view.feed.hasMore,
         pausedByLimit: view.pausedByLimit,
@@ -363,6 +365,7 @@ class _FilteredEmptyFeed extends StatelessWidget {
             hasScrollBody: false,
             child: Center(
               child: MediaFilterNotice(
+                filters: view.filters,
                 hiddenCount: view.hiddenCount,
                 hasMore: view.feed.hasMore,
                 pausedByLimit: view.pausedByLimit,

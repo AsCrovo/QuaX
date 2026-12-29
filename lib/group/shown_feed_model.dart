@@ -21,8 +21,8 @@ class ShownFeedView {
   /// Whether the list holds posts of accounts the feed does not follow, until the next rebuild.
   final bool hasUnrelatedPosts;
 
-  /// Whether the view keeps only posts with photos or GIFs (excluding video).
-  final bool onlyMedia;
+  /// Active instant client-side display filters ("Images only" / "Hide reposts").
+  final FeedFilterOptions filters;
 
   /// Whether the last [ShownFeedModel.loadMore] stopped at [maxAutoPagesPerLoad] without finding a visible post.
   final bool pausedByLimit;
@@ -32,14 +32,20 @@ class ShownFeedView {
     this.loadingMore = false,
     this.bottomError,
     this.hasUnrelatedPosts = false,
-    this.onlyMedia = false,
+    this.filters = FeedFilterOptions.none,
     this.pausedByLimit = false,
   });
 
-  List<TweetChain> get visiblePosts =>
-      onlyMedia ? feed.shown.where(chainMatchesMediaFilter).toList() : feed.shown;
+  bool get onlyMedia => filters.onlyMedia;
 
-  int get hiddenCount => onlyMedia ? feed.shown.length - visiblePosts.length : 0;
+  bool get hideReposts => filters.hideReposts;
+
+  bool get hasActiveFilters => filters.isActive;
+
+  List<TweetChain> get visiblePosts =>
+      filters.isActive ? feed.shown.where((chain) => chainMatchesFeedFilters(chain, filters)).toList() : feed.shown;
+
+  int get hiddenCount => filters.isActive ? feed.shown.length - visiblePosts.length : 0;
 }
 
 /// The list of one view of a feed: built from the cache, rebuilt on demand, and going down page by page.
@@ -88,7 +94,7 @@ class ShownFeedModel extends Store<ShownFeedView> {
           feed.rebuild(cached),
           loadingMore: state.loadingMore,
           hasUnrelatedPosts: unrelated.isNotEmpty,
-          onlyMedia: state.onlyMedia,
+          filters: state.filters,
         ),
       );
     } finally {
@@ -109,15 +115,21 @@ class ShownFeedModel extends Store<ShownFeedView> {
   }
 
   /// Updates the local "Images only" projection without touching cached chunks.
-  void setOnlyMedia(bool enabled) {
-    if (state.onlyMedia == enabled) return;
+  void setOnlyMedia(bool enabled) => setFilters(state.filters.copyWith(onlyMedia: enabled));
+
+  /// Updates the local "Hide reposts" projection without touching cached chunks.
+  void setHideReposts(bool enabled) => setFilters(state.filters.copyWith(hideReposts: enabled));
+
+  /// Updates the local display filter projection without touching cached chunks.
+  void setFilters(FeedFilterOptions next) {
+    if (state.filters == next) return;
     update(
       ShownFeedView(
         feed,
         loadingMore: state.loadingMore,
         bottomError: state.bottomError,
         hasUnrelatedPosts: state.hasUnrelatedPosts,
-        onlyMedia: enabled,
+        filters: next,
       ),
     );
   }
@@ -186,7 +198,7 @@ class ShownFeedModel extends Store<ShownFeedView> {
       loadingMore: state.loadingMore,
       bottomError: state.bottomError,
       hasUnrelatedPosts: hasUnrelatedPosts ?? state.hasUnrelatedPosts,
-      onlyMedia: state.onlyMedia,
+      filters: state.filters,
       pausedByLimit: state.pausedByLimit,
     ),
   );
@@ -197,7 +209,7 @@ class ShownFeedModel extends Store<ShownFeedView> {
       loadingMore: loadingMore,
       bottomError: bottomError,
       hasUnrelatedPosts: state.hasUnrelatedPosts,
-      onlyMedia: state.onlyMedia,
+      filters: state.filters,
       pausedByLimit: pausedByLimit,
     ),
   );

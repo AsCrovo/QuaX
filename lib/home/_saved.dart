@@ -18,6 +18,7 @@ import 'package:quax/saved/saved_tab_order.dart';
 import 'package:quax/saved/saved_tweet_folder_model.dart';
 import 'package:quax/saved/saved_tweet_model.dart';
 import 'package:quax/tweet/media_filter.dart';
+import 'package:quax/tweet/media_filter_widgets.dart';
 import 'package:quax/tweet/tweet.dart';
 import 'package:quax/tweet/tweet_skeleton.dart';
 import 'package:quax/ui/errors.dart';
@@ -39,7 +40,7 @@ class SavedScreen extends StatefulWidget {
 class _SavedScreenState extends State<SavedScreen> with AutomaticKeepAliveClientMixin<SavedScreen> {
   // Selected folder filter: savedTabAll, savedTabUnfiled, or a folder id.
   String _filter = savedTabAll;
-  late final OnlyMediaStore _onlyMedia;
+  late final FeedFilterStore _filters;
 
   @override
   bool get wantKeepAlive => true;
@@ -48,7 +49,7 @@ class _SavedScreenState extends State<SavedScreen> with AutomaticKeepAliveClient
   void initState() {
     super.initState();
 
-    _onlyMedia = OnlyMediaStore(prefs: PrefService.of(context, listen: false), key: savedOnlyMediaKey);
+    _filters = FeedFilterStore(prefs: PrefService.of(context, listen: false), key: savedOnlyMediaKey);
     context.read<SavedTweetModel>().listSavedTweets();
     context.read<SavedTweetFolderModel>().listFolders();
     context.read<LikedTweetModel>().listLikedTweets();
@@ -56,7 +57,7 @@ class _SavedScreenState extends State<SavedScreen> with AutomaticKeepAliveClient
 
   @override
   void dispose() {
-    _onlyMedia.destroy();
+    _filters.destroy();
     super.dispose();
   }
 
@@ -88,7 +89,7 @@ class _SavedScreenState extends State<SavedScreen> with AutomaticKeepAliveClient
     }
   }
 
-  Widget _buildEmptyState({required bool onlyMedia}) {
+  Widget _buildEmptyState({required FeedFilterOptions filters}) {
     return LayoutBuilder(
       builder: (context, constraints) => SingleChildScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
@@ -96,8 +97,8 @@ class _SavedScreenState extends State<SavedScreen> with AutomaticKeepAliveClient
           constraints: BoxConstraints(minHeight: constraints.maxHeight),
           child: Center(
             child: Text(
-              onlyMedia
-                  ? L10n.of(context).no_posts_with_images
+              filters.isActive
+                  ? filteredEmptyMessage(L10n.of(context), filters)
                   : switch (_filter) {
                       savedTabAll => L10n.of(context).you_have_not_saved_any_tweets_yet,
                       savedTabFavorites => L10n.of(context).no_liked_posts_yet,
@@ -110,10 +111,11 @@ class _SavedScreenState extends State<SavedScreen> with AutomaticKeepAliveClient
     );
   }
 
-  bool _contentMatchesMedia(String? content) {
+  bool _contentMatchesFilters(String? content, FeedFilterOptions filters) {
+    if (!filters.isActive) return true;
     if (content == null) return false;
     try {
-      return tweetMatchesMediaFilter(TweetWithCard.fromJson(jsonDecode(content)));
+      return tweetMatchesFeedFilters(TweetWithCard.fromJson(jsonDecode(content)), filters);
     } catch (_) {
       return false;
     }
@@ -143,7 +145,7 @@ class _SavedScreenState extends State<SavedScreen> with AutomaticKeepAliveClient
         // Reconcile before building chips so deleting the last folder falls back to "All".
         _reconcileFilter(folders, showUnfiled: showUnfiled, showFavorites: showFavorites);
 
-        var chips = <Widget>[_onlyMediaChip()];
+        var chips = <Widget>[_onlyMediaChip(), _hideRepostsChip()];
         for (var token in orderedSavedTabs(folders, storedOrder)) {
           if (token == savedTabAll) {
             if (showAll) chips.add(_folderChip(label: L10n.of(context).all, value: savedTabAll));
@@ -169,23 +171,45 @@ class _SavedScreenState extends State<SavedScreen> with AutomaticKeepAliveClient
     );
   }
 
-  Widget _onlyMediaChip() => ScopedBuilder<OnlyMediaStore, bool>(
-    store: _onlyMedia,
-    onState: (context, enabled) => Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4),
-      child: Theme(
-        data: Theme.of(context).copyWith(
-          splashFactory: NoSplash.splashFactory,
-          splashColor: Colors.transparent,
-          highlightColor: Colors.transparent,
-        ),
-        child: FilterChip(
-          avatar: Icon(enabled ? Icons.photo_library : Icons.photo_library_outlined, size: 18),
-          label: Text(L10n.of(context).images_only),
-          selected: enabled,
-          onSelected: (value) => _onlyMedia.setEnabled(value),
-        ),
+  Widget _filterChip({
+    required IconData icon,
+    required String label,
+    required bool selected,
+    required ValueChanged<bool> onSelected,
+  }) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 4),
+    child: Theme(
+      data: Theme.of(context).copyWith(
+        splashFactory: NoSplash.splashFactory,
+        splashColor: Colors.transparent,
+        highlightColor: Colors.transparent,
       ),
+      child: FilterChip(
+        avatar: Icon(icon, size: 18),
+        label: Text(label),
+        selected: selected,
+        onSelected: onSelected,
+      ),
+    ),
+  );
+
+  Widget _onlyMediaChip() => ScopedBuilder<FeedFilterStore, FeedFilterOptions>(
+    store: _filters,
+    onState: (context, filters) => _filterChip(
+      icon: filters.onlyMedia ? Icons.photo_library : Icons.photo_library_outlined,
+      label: L10n.of(context).images_only,
+      selected: filters.onlyMedia,
+      onSelected: (value) => _filters.setOnlyMedia(value),
+    ),
+  );
+
+  Widget _hideRepostsChip() => ScopedBuilder<FeedFilterStore, FeedFilterOptions>(
+    store: _filters,
+    onState: (context, filters) => _filterChip(
+      icon: Icons.repeat,
+      label: L10n.of(context).hide_reposts,
+      selected: filters.hideReposts,
+      onSelected: (value) => _filters.setHideReposts(value),
     ),
   );
 
@@ -298,15 +322,17 @@ class _SavedScreenState extends State<SavedScreen> with AutomaticKeepAliveClient
       onRetry: onRetry,
     ),
     onLoading: (_) => const TweetsSkeletonPage(),
-    onState: (context, posts) => ScopedBuilder<OnlyMediaStore, bool>(
-      store: _onlyMedia,
-      onState: (context, onlyMedia) {
+    onState: (context, posts) => ScopedBuilder<FeedFilterStore, FeedFilterOptions>(
+      store: _filters,
+      onState: (context, filters) {
         final rawTiles = tilesOf(posts);
-        final tiles = onlyMedia ? rawTiles.where((tile) => _contentMatchesMedia(tile.content)).toList() : rawTiles;
+        final tiles = filters.isActive
+            ? rawTiles.where((tile) => _contentMatchesFilters(tile.content, filters)).toList()
+            : rawTiles;
         return RefreshIndicator(
           onRefresh: _refresh,
           child: tiles.isEmpty
-              ? _buildEmptyState(onlyMedia: onlyMedia)
+              ? _buildEmptyState(filters: filters)
               : ListView.separated(
                   controller: widget.scrollController,
                   physics: const AlwaysScrollableScrollPhysics(),

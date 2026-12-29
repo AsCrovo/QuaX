@@ -36,7 +36,10 @@ class TweetFeedController {
   /// the search
   final ValueNotifier<PagingError?> partialError = ValueNotifier(null);
 
-  /// Whether the feed projects only chains with photos or GIFs (excluding video).
+  /// Active instant client-side display filters ("Images only" / "Hide reposts").
+  final ValueNotifier<FeedFilterOptions> filters = ValueNotifier(FeedFilterOptions.none);
+
+  /// Mirrors [filters.value.onlyMedia] for existing listeners.
   final ValueNotifier<bool> onlyMedia = ValueNotifier(false);
   final ValueNotifier<int> hiddenCount = ValueNotifier(0);
   final ValueNotifier<bool> pausedByLimit = ValueNotifier(false);
@@ -63,13 +66,22 @@ class TweetFeedController {
   List<TweetChain> get items => controller.items;
 
   /// Toggles the local "Images only" projection without losing already-fetched raw posts.
-  void setOnlyMedia(bool enabled) {
-    if (onlyMedia.value == enabled) return;
-    onlyMedia.value = enabled;
+  void setOnlyMedia(bool enabled) => setFilters(filters.value.copyWith(onlyMedia: enabled));
+
+  /// Toggles the local "Hide reposts" projection without losing already-fetched raw posts.
+  void setHideReposts(bool enabled) => setFilters(filters.value.copyWith(hideReposts: enabled));
+
+  /// Updates local display filters without losing already-fetched raw posts.
+  void setFilters(FeedFilterOptions next) {
+    if (filters.value == next) return;
+    filters.value = next;
+    onlyMedia.value = next.onlyMedia;
     pausedByLimit.value = false;
     if (!_rawHasFetched) return;
-    final projected = enabled ? _rawItems.where(chainMatchesMediaFilter).toList() : List<TweetChain>.of(_rawItems);
-    hiddenCount.value = enabled ? _rawItems.length - projected.length : 0;
+    final projected = next.isActive
+        ? _rawItems.where((chain) => chainMatchesFeedFilters(chain, next)).toList()
+        : List<TweetChain>.of(_rawItems);
+    hiddenCount.value = next.isActive ? _rawItems.length - projected.length : 0;
     _paging.replaceFirstPage(projected, _rawNextCursor);
   }
 
@@ -81,8 +93,13 @@ class TweetFeedController {
       hiddenCount.value = 0;
       pausedByLimit.value = false;
     }
-    if (onlyMedia.value) {
-      final bounded = await fetchBoundedMediaPage(cursor: cursor, fetchPage: _loader!);
+    final activeFilters = filters.value;
+    if (activeFilters.isActive) {
+      final bounded = await fetchBoundedMediaPage(
+        cursor: cursor,
+        fetchPage: _loader!,
+        matches: (chain) => chainMatchesFeedFilters(chain, activeFilters),
+      );
       _rawItems.addAll(bounded.rawItems);
       _rawNextCursor = bounded.nextCursor;
       _rawHasFetched = true;
@@ -106,7 +123,12 @@ class TweetFeedController {
     loadingMoreFiltered.value = true;
     pausedByLimit.value = false;
     try {
-      final bounded = await fetchBoundedMediaPage(cursor: _rawNextCursor, fetchPage: loader);
+      final activeFilters = filters.value;
+      final bounded = await fetchBoundedMediaPage(
+        cursor: _rawNextCursor,
+        fetchPage: loader,
+        matches: (chain) => chainMatchesFeedFilters(chain, activeFilters),
+      );
       _rawItems.addAll(bounded.rawItems);
       _rawNextCursor = bounded.nextCursor;
       hiddenCount.value += bounded.hiddenCount;
@@ -133,8 +155,13 @@ class TweetFeedController {
     // Before the first page, the spinner only shows while hasNextPage is true.
     if (hasFetched) controller.value = controller.value.copyWith(hasNextPage: false);
     try {
-      if (onlyMedia.value) {
-        final bounded = await fetchBoundedMediaPage(cursor: null, fetchPage: _loader!);
+      final activeFilters = filters.value;
+      if (activeFilters.isActive) {
+        final bounded = await fetchBoundedMediaPage(
+          cursor: null,
+          fetchPage: _loader!,
+          matches: (chain) => chainMatchesFeedFilters(chain, activeFilters),
+        );
         _rawItems = List<TweetChain>.of(bounded.rawItems);
         _rawNextCursor = bounded.nextCursor;
         _rawHasFetched = true;
@@ -167,6 +194,7 @@ class TweetFeedController {
     _paging.dispose();
     refreshError.dispose();
     partialError.dispose();
+    filters.dispose();
     onlyMedia.dispose();
     hiddenCount.dispose();
     pausedByLimit.dispose();
@@ -216,6 +244,7 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
     feed.controller.addListener(_onControllerChanged);
     feed.refreshError.addListener(_onControllerChanged);
     feed.partialError.addListener(_onControllerChanged);
+    feed.filters.addListener(_onControllerChanged);
     feed.onlyMedia.addListener(_onControllerChanged);
     feed.hiddenCount.addListener(_onControllerChanged);
     feed.pausedByLimit.addListener(_onControllerChanged);
@@ -226,6 +255,7 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
     feed.controller.removeListener(_onControllerChanged);
     feed.refreshError.removeListener(_onControllerChanged);
     feed.partialError.removeListener(_onControllerChanged);
+    feed.filters.removeListener(_onControllerChanged);
     feed.onlyMedia.removeListener(_onControllerChanged);
     feed.hiddenCount.removeListener(_onControllerChanged);
     feed.pausedByLimit.removeListener(_onControllerChanged);
@@ -337,8 +367,9 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
 
   Widget _scrollView(PagingState<int, TweetChain> state, NextPageCallback fetchNextPage) {
     final feed = widget.feed;
+    final activeFilters = feed.filters.value;
     final showPausedFooter =
-        feed.onlyMedia.value &&
+        activeFilters.isActive &&
         feed.pausedByLimit.value &&
         feed.rawHasMore &&
         feed.items.isNotEmpty &&
@@ -363,6 +394,7 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
             padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom),
             sliver: SliverToBoxAdapter(
               child: MediaFilterNotice(
+                filters: activeFilters,
                 hiddenCount: feed.hiddenCount.value,
                 hasMore: feed.rawHasMore,
                 pausedByLimit: feed.pausedByLimit.value,
@@ -376,10 +408,12 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
 
   Widget _emptyWidget() {
     final feed = widget.feed;
-    if (feed.onlyMedia.value && (feed.hasRawItems || feed.pausedByLimit.value)) {
+    final activeFilters = feed.filters.value;
+    if (activeFilters.isActive && (feed.hasRawItems || feed.pausedByLimit.value)) {
       if (feed.loadingMoreFiltered.value) return const TweetsSkeletonPage();
       return Center(
         child: MediaFilterNotice(
+          filters: activeFilters,
           hiddenCount: feed.hiddenCount.value,
           hasMore: feed.rawHasMore,
           pausedByLimit: feed.pausedByLimit.value,

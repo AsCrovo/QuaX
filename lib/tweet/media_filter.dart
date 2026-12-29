@@ -17,8 +17,38 @@ const String savedOnlyMediaKey = 'saved';
 String listOnlyMediaKey(String id) => 'list:$id';
 String communityOnlyMediaKey(String id) => 'community:$id';
 
+/// Immutable combination of instant client-side feed display filters.
+class FeedFilterOptions {
+  final bool onlyMedia;
+  final bool hideReposts;
+
+  const FeedFilterOptions({this.onlyMedia = false, this.hideReposts = false});
+
+  static const FeedFilterOptions none = FeedFilterOptions();
+
+  bool get isActive => onlyMedia || hideReposts;
+
+  int get activeCount => (onlyMedia ? 1 : 0) + (hideReposts ? 1 : 0);
+
+  FeedFilterOptions copyWith({bool? onlyMedia, bool? hideReposts}) => FeedFilterOptions(
+    onlyMedia: onlyMedia ?? this.onlyMedia,
+    hideReposts: hideReposts ?? this.hideReposts,
+  );
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FeedFilterOptions && other.onlyMedia == onlyMedia && other.hideReposts == hideReposts;
+
+  @override
+  int get hashCode => Object.hash(onlyMedia, hideReposts);
+}
+
 /// Returns the inner reposted tweet when [tweet] is a repost, otherwise [tweet] itself.
 TweetWithCard effectiveTweet(TweetWithCard tweet) => tweet.retweetedStatusWithCard ?? tweet;
+
+/// Whether [tweet] is a pure repost (quote posts have [retweetedStatusWithCard] == null).
+bool isPureRepost(TweetWithCard tweet) => tweet.retweetedStatusWithCard != null;
 
 /// Whether [tweet] directly owns a media attachment whose type is in [allowedTypes].
 bool hasOwnMatchingMedia(TweetWithCard tweet, {Set<String> allowedTypes = defaultMediaFilterTypes}) =>
@@ -32,8 +62,7 @@ bool tweetMatchesMediaFilter(
   bool includeRetweets = true,
   bool includeQuoted = true,
 }) {
-  final isRepost = tweet.retweetedStatusWithCard != null;
-  if (isRepost && !includeRetweets) return false;
+  if (isPureRepost(tweet) && !includeRetweets) return false;
 
   final actual = effectiveTweet(tweet);
   if (actual.isTombstone ?? false) return false;
@@ -44,6 +73,24 @@ bool tweetMatchesMediaFilter(
       quoted != null &&
       !(quoted.isTombstone ?? false) &&
       hasOwnMatchingMedia(effectiveTweet(quoted), allowedTypes: allowedTypes);
+}
+
+/// Whether [tweet] satisfies the orthogonal [filters] (AND combination).
+bool tweetMatchesFeedFilters(
+  TweetWithCard tweet,
+  FeedFilterOptions filters, {
+  Set<String> allowedTypes = defaultMediaFilterTypes,
+  bool includeQuoted = true,
+}) {
+  if (!filters.isActive) return true;
+  if (filters.hideReposts && isPureRepost(tweet)) return false;
+  if (!filters.onlyMedia) return true;
+  return tweetMatchesMediaFilter(
+    tweet,
+    allowedTypes: allowedTypes,
+    includeRetweets: !filters.hideReposts,
+    includeQuoted: includeQuoted,
+  );
 }
 
 /// Whether any tweet in [chain] matches the media filter, preserving thread context.
@@ -61,9 +108,21 @@ bool chainMatchesMediaFilter(
   ),
 );
 
-/// Reads the set of feed keys that currently have "Images only" enabled.
-Set<String> readOnlyMediaKeys(BasePrefService prefs) {
-  final raw = prefs.get<String>(optionOnlyMediaFeeds);
+/// Whether any tweet in [chain] satisfies [filters], preserving thread context.
+bool chainMatchesFeedFilters(
+  TweetChain chain,
+  FeedFilterOptions filters, {
+  Set<String> allowedTypes = defaultMediaFilterTypes,
+  bool includeQuoted = true,
+}) {
+  if (!filters.isActive) return true;
+  return chain.tweets.any(
+    (tweet) => tweetMatchesFeedFilters(tweet, filters, allowedTypes: allowedTypes, includeQuoted: includeQuoted),
+  );
+}
+
+Set<String> _readKeySet(BasePrefService prefs, String prefKey) {
+  final raw = prefs.get<String>(prefKey);
   if (raw == null || raw.isEmpty) return const {};
   try {
     final decoded = jsonDecode(raw);
@@ -76,18 +135,37 @@ Set<String> readOnlyMediaKeys(BasePrefService prefs) {
   return const {};
 }
 
-bool isOnlyMediaEnabled(BasePrefService prefs, String key) => readOnlyMediaKeys(prefs).contains(key);
-
-Future<void> setOnlyMediaEnabled(BasePrefService prefs, String key, bool enabled) async {
-  final next = {...readOnlyMediaKeys(prefs)};
+Future<void> _setKeyEnabled(BasePrefService prefs, String prefKey, String key, bool enabled) async {
+  final next = {..._readKeySet(prefs, prefKey)};
   if (enabled) {
     next.add(key);
   } else {
     next.remove(key);
   }
   final sorted = next.toList()..sort();
-  await prefs.set<String>(optionOnlyMediaFeeds, jsonEncode(sorted));
+  await prefs.set<String>(prefKey, jsonEncode(sorted));
 }
+
+/// Reads the set of feed keys that currently have "Images only" enabled.
+Set<String> readOnlyMediaKeys(BasePrefService prefs) => _readKeySet(prefs, optionOnlyMediaFeeds);
+
+bool isOnlyMediaEnabled(BasePrefService prefs, String key) => readOnlyMediaKeys(prefs).contains(key);
+
+Future<void> setOnlyMediaEnabled(BasePrefService prefs, String key, bool enabled) =>
+    _setKeyEnabled(prefs, optionOnlyMediaFeeds, key, enabled);
+
+/// Reads the set of feed keys that currently have "Hide reposts" enabled.
+Set<String> readHideRepostsKeys(BasePrefService prefs) => _readKeySet(prefs, optionHideRepostsFeeds);
+
+bool isHideRepostsEnabled(BasePrefService prefs, String key) => readHideRepostsKeys(prefs).contains(key);
+
+Future<void> setHideRepostsEnabled(BasePrefService prefs, String key, bool enabled) =>
+    _setKeyEnabled(prefs, optionHideRepostsFeeds, key, enabled);
+
+FeedFilterOptions readFeedFilters(BasePrefService prefs, String key) => FeedFilterOptions(
+  onlyMedia: isOnlyMediaEnabled(prefs, key),
+  hideReposts: isHideRepostsEnabled(prefs, key),
+);
 
 /// Reactive per-feed "Images only" toggle backed by [BasePrefService].
 class OnlyMediaStore extends Store<bool> {
@@ -102,6 +180,36 @@ class OnlyMediaStore extends Store<bool> {
     if (state == enabled) return;
     update(enabled);
     await setOnlyMediaEnabled(prefs, key, enabled);
+  }
+}
+
+/// Reactive per-feed display filters ("Images only" and "Hide reposts") backed by [BasePrefService].
+class FeedFilterStore extends Store<FeedFilterOptions> {
+  final BasePrefService prefs;
+  final String key;
+
+  FeedFilterStore({required this.prefs, required this.key}) : super(readFeedFilters(prefs, key));
+
+  Future<void> toggleOnlyMedia() => setOnlyMedia(!state.onlyMedia);
+
+  Future<void> setOnlyMedia(bool enabled) => setFilters(state.copyWith(onlyMedia: enabled));
+
+  Future<void> toggleHideReposts() => setHideReposts(!state.hideReposts);
+
+  Future<void> setHideReposts(bool enabled) => setFilters(state.copyWith(hideReposts: enabled));
+
+  Future<void> clearAll() => setFilters(FeedFilterOptions.none);
+
+  Future<void> setFilters(FeedFilterOptions next) async {
+    final previous = state;
+    if (previous == next) return;
+    update(next);
+    if (previous.onlyMedia != next.onlyMedia) {
+      await setOnlyMediaEnabled(prefs, key, next.onlyMedia);
+    }
+    if (previous.hideReposts != next.hideReposts) {
+      await setHideRepostsEnabled(prefs, key, next.hideReposts);
+    }
   }
 }
 
