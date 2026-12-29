@@ -460,7 +460,7 @@ void main() {
     expect(find.byType(NewPostsPill), findsOneWidget, reason: 'A pill should report the new posts above');
     expect(find.text('2 new posts above'), findsOneWidget, reason: 'Two newer posts were inserted above');
 
-    await tester.tap(find.byType(NewPostsPill));
+    await tester.tap(find.text('2 new posts above'));
     await _settle(tester);
 
     final newest = find.byWidgetPredicate((w) => w is TweetConversation && w.id == _posts.first.id);

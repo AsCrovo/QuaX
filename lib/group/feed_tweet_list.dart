@@ -304,10 +304,15 @@ class _FeedTweetListState extends State<FeedTweetList> {
           child: NotificationListener<ScrollEndNotification>(onNotification: _onScrollEnd, child: _scrollView(view)),
         ),
         if (_newPostsAbove > 0)
-          NewPostsPill(
-            count: _newPostsAbove,
-            onTap: _jumpToTop,
-            onDismiss: () => setState(() => _newPostsAbove = 0),
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: NewPostsPill(
+              count: _newPostsAbove,
+              onTap: _jumpToTop,
+              onDismiss: () => setState(() => _newPostsAbove = 0),
+            ),
           ),
       ],
     );

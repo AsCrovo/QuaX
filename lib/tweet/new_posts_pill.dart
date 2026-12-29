@@ -45,8 +45,8 @@ class NewPostsPill extends StatelessWidget {
     final l10n = L10n.of(context);
     return SafeArea(
       bottom: false,
-      child: Align(
-        alignment: Alignment.topCenter,
+      child: Center(
+        heightFactor: 1.0,
         child: Padding(
           padding: const EdgeInsets.only(top: 10),
           child: Material(

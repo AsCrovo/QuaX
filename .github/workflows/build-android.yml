@@ -61,6 +61,14 @@ jobs:
       - name: Build arm64-v8a release APK
         run: ./build.sh release arm64-v8a
 
+      - name: Verify APK package, version, and V2 signature
+        run: |
+          set -euo pipefail
+          APK=$(ls build/app/outputs/release/quax-v*_arm64-v8a.apk)
+          BUILD_TOOLS=$(ls -d "${ANDROID_SDK_ROOT:-$ANDROID_HOME}"/build-tools/* | sort -V | tail -n 1)
+          "${BUILD_TOOLS}/aapt" dump badging "$APK" | head -n 5
+          "${BUILD_TOOLS}/apksigner" verify --verbose --print-certs "$APK"
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:

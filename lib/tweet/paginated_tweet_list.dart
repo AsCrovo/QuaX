@@ -638,10 +638,15 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
           child: NotificationListener<ScrollEndNotification>(onNotification: _onScrollEnd, child: child),
         ),
         if (_newPostsAbove > 0)
-          NewPostsPill(
-            count: _newPostsAbove,
-            onTap: _jumpToTop,
-            onDismiss: () => setState(() => _newPostsAbove = 0),
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: NewPostsPill(
+              count: _newPostsAbove,
+              onTap: _jumpToTop,
+              onDismiss: () => setState(() => _newPostsAbove = 0),
+            ),
           ),
       ],
     );
