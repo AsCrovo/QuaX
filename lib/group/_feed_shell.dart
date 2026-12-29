@@ -39,7 +39,7 @@ class GroupFeedShell extends StatefulWidget {
 
 class _GroupFeedShellState extends State<GroupFeedShell> with AutomaticKeepAliveClientMixin<GroupFeedShell> {
   late final GroupModel _groupModel;
-  late final OnlyMediaStore _onlyMediaStore;
+  late OnlyMediaStore _onlyMediaStore;
   final FeedRefreshController _feedRefreshController = FeedRefreshController();
   final ShownFeedHolder _shownFeed = ShownFeedHolder();
   // Cached refs captured in didChangeDependencies — accessing the InheritedWidget
@@ -61,6 +61,20 @@ class _GroupFeedShellState extends State<GroupFeedShell> with AutomaticKeepAlive
       prefs: PrefService.of(context, listen: false),
       key: widget.onlyMediaKey ?? widget.groupId,
     );
+  }
+
+  @override
+  void didUpdateWidget(GroupFeedShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final oldKey = oldWidget.onlyMediaKey ?? oldWidget.groupId;
+    final newKey = widget.onlyMediaKey ?? widget.groupId;
+    if (oldKey != newKey) {
+      _onlyMediaStore.destroy();
+      _onlyMediaStore = OnlyMediaStore(
+        prefs: PrefService.of(context, listen: false),
+        key: newKey,
+      );
+    }
   }
 
   @override

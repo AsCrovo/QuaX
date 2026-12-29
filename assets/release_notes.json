@@ -1,5 +1,13 @@
 [
   {
+    "version": "5.0.1",
+    "notes": [
+      "Added Images only filter (photos and GIFs, excluding videos; keeping reposts and quotes with images) across Groups, Following, For you, Lists, Communities, and Saved",
+      "Added bounded auto-paging (max 5 pages per batch) with hidden count and Load more older posts prompt to avoid empty screens and rate limits",
+      "Changed Android applicationId to com.ascrovo.quax (QuaX Mod) to install alongside official QuaX"
+    ]
+  },
+  {
     "version": "5.0.0",
     "notes": [
       "Translating a post works again (fixed #468)",

@@ -17,6 +17,7 @@ class OnlyMediaToggleButton extends StatelessWidget {
     if (target == null) return const SizedBox.shrink();
 
     return ScopedBuilder<OnlyMediaStore, bool>(
+      key: ValueKey(target.key),
       store: target,
       onState: (context, enabled) {
         final colors = Theme.of(context).colorScheme;

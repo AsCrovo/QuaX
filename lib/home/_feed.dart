@@ -72,7 +72,7 @@ class _FeedScreenState extends State<FeedScreen> {
     final groupId = id ?? followingFeedId;
     final onlyMediaKey = id ?? forYouOnlyMediaKey;
     return GroupFeedShell(
-      key: ValueKey(onlyMediaKey),
+      key: ValueKey(groupId),
       scrollController: widget.scrollController,
       groupId: groupId,
       onlyMediaKey: onlyMediaKey,
