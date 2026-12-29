@@ -2,6 +2,7 @@ import 'package:extended_nested_scroll_view/extended_nested_scroll_view.dart';
 import 'package:flutter_triple/flutter_triple.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pref/pref.dart';
+import 'package:provider/provider.dart';
 import 'package:quax/client/client.dart';
 import 'package:quax/community/_about.dart';
 import 'package:quax/community/_header.dart';
@@ -60,6 +61,8 @@ class _CommunityBodyState extends State<_CommunityBody> {
   late final _top = TimelinePagination((cursor) => Twitter.getCommunityTweets(widget.community.id, cursor: cursor));
   late final FeedFilterStore _filters;
   late final Disposer _stopObservingFilters;
+  MutedRepostsStore? _mutedRepostsStore;
+  Disposer? _stopObservingMutedReposts;
 
   @override
   void initState() {
@@ -73,8 +76,23 @@ class _CommunityBodyState extends State<_CommunityBody> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final muted = context.read<MutedRepostsStore?>();
+    if (!identical(muted, _mutedRepostsStore)) {
+      _stopObservingMutedReposts?.call();
+      _mutedRepostsStore = muted;
+      if (muted != null) {
+        _top.feed.setMutedReposts(muted.state);
+        _stopObservingMutedReposts = muted.observer(onState: _top.feed.setMutedReposts);
+      }
+    }
+  }
+
+  @override
   void dispose() {
     _stopObservingFilters();
+    _stopObservingMutedReposts?.call();
     _filters.destroy();
     _top.dispose();
     super.dispose();

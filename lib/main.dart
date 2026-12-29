@@ -20,6 +20,7 @@ import 'package:quax/community/community_screen.dart';
 import 'package:quax/lists/x_list_screen.dart';
 import 'package:quax/space/space_screen.dart';
 import 'package:quax/tweet/tweet_actions.dart';
+import 'package:quax/tweet/media_filter.dart';
 import 'package:quax/tweet/video_controller_pool.dart';
 import 'package:quax/tweet/video_player_budget.dart';
 import 'package:quax/group/feed_cache.dart';
@@ -333,6 +334,7 @@ Future<void> main() async {
     var trendLocationModel = UserTrendLocationModel(prefService);
 
     var videoPlayerBudget = await loadVideoPlayerBudget();
+    final mutedRepostsStore = MutedRepostsStore(prefService);
 
     // Every touch of the screen tells the background refresh that someone is reading
     runApp(Listener(
@@ -349,6 +351,7 @@ Future<void> main() async {
             Provider(create: (context) => groupMembershipsModel),
             Provider(create: (context) => BackInterceptors()),
             Provider(create: (context) => releaseNotesModel),
+            Provider<MutedRepostsStore>.value(value: mutedRepostsStore),
             Provider(create: (context) => VideoControllerPool(maxSize: videoPlayerBudget)),
             Provider(create: (context) => homeModel),
             ChangeNotifierProvider(create: (context) => importDataModel),

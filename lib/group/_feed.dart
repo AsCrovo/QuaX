@@ -40,6 +40,8 @@ class _SubscriptionGroupFeedState extends State<SubscriptionGroupFeed> {
   late final ShownFeedModel _model;
   FeedFilterStore? _filterStore;
   Disposer? _stopObservingFilters;
+  MutedRepostsStore? _mutedRepostsStore;
+  Disposer? _stopObservingMutedReposts;
   String? _position;
   bool _ready = false;
 
@@ -71,11 +73,21 @@ class _SubscriptionGroupFeedState extends State<SubscriptionGroupFeed> {
         _stopObservingFilters = store.observer(onState: _model.setFilters);
       }
     }
+    final muted = context.read<MutedRepostsStore?>();
+    if (!identical(muted, _mutedRepostsStore)) {
+      _stopObservingMutedReposts?.call();
+      _mutedRepostsStore = muted;
+      if (muted != null) {
+        _model.setMutedReposts(muted.state);
+        _stopObservingMutedReposts = muted.observer(onState: _model.setMutedReposts);
+      }
+    }
   }
 
   @override
   void dispose() {
     _stopObservingFilters?.call();
+    _stopObservingMutedReposts?.call();
     super.dispose();
   }
 

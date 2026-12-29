@@ -89,7 +89,12 @@ class _SavedScreenState extends State<SavedScreen> with AutomaticKeepAliveClient
     }
   }
 
-  Widget _buildEmptyState({required FeedFilterOptions filters}) {
+  Widget _buildEmptyState({required FeedFilterOptions filters, required MutedReposts muted}) {
+    final hasAnyFilter = filters.isActive || muted.isNotEmpty;
+    final noticeFilters = FeedFilterOptions(
+      onlyMedia: filters.onlyMedia,
+      hideReposts: filters.hideReposts || muted.isNotEmpty,
+    );
     return LayoutBuilder(
       builder: (context, constraints) => SingleChildScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
@@ -97,8 +102,8 @@ class _SavedScreenState extends State<SavedScreen> with AutomaticKeepAliveClient
           constraints: BoxConstraints(minHeight: constraints.maxHeight),
           child: Center(
             child: Text(
-              filters.isActive
-                  ? filteredEmptyMessage(L10n.of(context), filters)
+              hasAnyFilter
+                  ? filteredEmptyMessage(L10n.of(context), noticeFilters)
                   : switch (_filter) {
                       savedTabAll => L10n.of(context).you_have_not_saved_any_tweets_yet,
                       savedTabFavorites => L10n.of(context).no_liked_posts_yet,
@@ -111,11 +116,11 @@ class _SavedScreenState extends State<SavedScreen> with AutomaticKeepAliveClient
     );
   }
 
-  bool _contentMatchesFilters(String? content, FeedFilterOptions filters) {
-    if (!filters.isActive) return true;
+  bool _contentMatchesFilters(String? content, FeedFilterOptions filters, MutedReposts muted) {
+    if (!filters.isActive && muted.isEmpty) return true;
     if (content == null) return false;
     try {
-      return tweetMatchesFeedFilters(TweetWithCard.fromJson(jsonDecode(content)), filters);
+      return tweetMatchesFeedFilters(TweetWithCard.fromJson(jsonDecode(content)), filters, mutedReposts: muted);
     } catch (_) {
       return false;
     }
@@ -322,28 +327,39 @@ class _SavedScreenState extends State<SavedScreen> with AutomaticKeepAliveClient
       onRetry: onRetry,
     ),
     onLoading: (_) => const TweetsSkeletonPage(),
-    onState: (context, posts) => ScopedBuilder<FeedFilterStore, FeedFilterOptions>(
-      store: _filters,
-      onState: (context, filters) {
-        final rawTiles = tilesOf(posts);
-        final tiles = filters.isActive
-            ? rawTiles.where((tile) => _contentMatchesFilters(tile.content, filters)).toList()
-            : rawTiles;
-        return RefreshIndicator(
-          onRefresh: _refresh,
-          child: tiles.isEmpty
-              ? _buildEmptyState(filters: filters)
-              : ListView.separated(
-                  controller: widget.scrollController,
-                  physics: const AlwaysScrollableScrollPhysics(),
-                  padding: EdgeInsets.only(top: 4, bottom: MediaQuery.paddingOf(context).bottom),
-                  itemCount: tiles.length,
-                  separatorBuilder: (_, _) => const TweetSeparator(),
-                  itemBuilder: (_, index) => SavedTweetTile(id: tiles[index].id, content: tiles[index].content),
-                ),
-        );
-      },
-    ),
+    onState: (context, posts) {
+      final mutedStore = context.read<MutedRepostsStore?>();
+      return ScopedBuilder<FeedFilterStore, FeedFilterOptions>(
+        store: _filters,
+        onState: (context, filters) {
+          Widget buildList(MutedReposts muted) {
+            final rawTiles = tilesOf(posts);
+            final tiles = (filters.isActive || muted.isNotEmpty)
+                ? rawTiles.where((tile) => _contentMatchesFilters(tile.content, filters, muted)).toList()
+                : rawTiles;
+            return RefreshIndicator(
+              onRefresh: _refresh,
+              child: tiles.isEmpty
+                  ? _buildEmptyState(filters: filters, muted: muted)
+                  : ListView.separated(
+                      controller: widget.scrollController,
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      padding: EdgeInsets.only(top: 4, bottom: MediaQuery.paddingOf(context).bottom),
+                      itemCount: tiles.length,
+                      separatorBuilder: (_, _) => const TweetSeparator(),
+                      itemBuilder: (_, index) => SavedTweetTile(id: tiles[index].id, content: tiles[index].content),
+                    ),
+            );
+          }
+
+          if (mutedStore == null) return buildList(MutedReposts.empty);
+          return ScopedBuilder<MutedRepostsStore, MutedReposts>(
+            store: mutedStore,
+            onState: (_, muted) => buildList(muted),
+          );
+        },
+      );
+    },
   );
 
   @override

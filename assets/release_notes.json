@@ -3,7 +3,8 @@
     "version": "5.0.2",
     "notes": [
       "Added Hide reposts instant client-side filter (hides pure reposts while keeping original posts and quotes) across Groups, Following, For you, Lists, Communities, and Saved",
-      "Combined Images only and Hide reposts orthogonally (AND) with independent per-feed PrefService persistence and accurate hidden/empty notices",
+      "Added per-user repost muting: hide pure reposts from individual users via their profile page or any repost's more menu, with a management sheet to review and restore users; applies across all feeds and profile Tweets/Replies tabs with 5-page bounded auto-paging",
+      "Combined Images only, global Hide reposts, and per-user repost muting orthogonally with independent PrefService persistence and accurate hidden/empty notices",
       "Consolidated group/following app-bar filters into a compact badged button with quick dual-toggle sheet for narrow 360dp screens, and separated display filters from X API fetch options in feed settings"
     ]
   },

@@ -1,6 +1,7 @@
 import 'package:flutter_triple/flutter_triple.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pref/pref.dart';
+import 'package:provider/provider.dart';
 import 'package:quax/client/client.dart';
 import 'package:quax/generated/l10n.dart';
 import 'package:quax/lists/_header.dart';
@@ -53,6 +54,8 @@ class _XListBodyState extends State<_XListBody> {
   late final _tweets = TimelinePagination((cursor) => Twitter.getListTweets(widget.loaded.list.id, cursor: cursor));
   late final FeedFilterStore _filters;
   late final Disposer _stopObservingFilters;
+  MutedRepostsStore? _mutedRepostsStore;
+  Disposer? _stopObservingMutedReposts;
 
   @override
   void initState() {
@@ -71,8 +74,23 @@ class _XListBodyState extends State<_XListBody> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final muted = context.read<MutedRepostsStore?>();
+    if (!identical(muted, _mutedRepostsStore)) {
+      _stopObservingMutedReposts?.call();
+      _mutedRepostsStore = muted;
+      if (muted != null) {
+        _tweets.feed.setMutedReposts(muted.state);
+        _stopObservingMutedReposts = muted.observer(onState: _tweets.feed.setMutedReposts);
+      }
+    }
+  }
+
+  @override
   void dispose() {
     _stopObservingFilters();
+    _stopObservingMutedReposts?.call();
     _filters.destroy();
     _tweets.dispose();
     super.dispose();

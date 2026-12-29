@@ -1,13 +1,11 @@
+import 'package:flutter_triple/flutter_triple.dart';
 import 'package:material_ui/material_ui.dart';
-
+import 'package:provider/provider.dart';
 import 'package:quax/client/client.dart';
-import 'package:quax/tweet/conversation.dart';
-import 'package:quax/tweet/tweet_card_style.dart';
-import 'package:quax/tweet/tweet_skeleton.dart';
-import 'package:quax/ui/paged_results.dart';
-import 'package:quax/user.dart';
 import 'package:quax/generated/l10n.dart';
-import 'package:quax/utils/paging.dart';
+import 'package:quax/tweet/media_filter.dart';
+import 'package:quax/tweet/paginated_tweet_list.dart';
+import 'package:quax/user.dart';
 
 class ProfileTweets extends StatefulWidget {
   final UserWithExtra user;
@@ -28,7 +26,9 @@ class ProfileTweets extends StatefulWidget {
 }
 
 class _ProfileTweetsState extends State<ProfileTweets> with AutomaticKeepAliveClientMixin<ProfileTweets> {
-  late final CursorPagingController<String, TweetChain> _paging;
+  late final TweetFeedController _feed;
+  MutedRepostsStore? _mutedRepostsStore;
+  Disposer? _stopObservingMutedReposts;
 
   static const int pageSize = 20;
   int loadTweetsCounter = 0;
@@ -39,12 +39,33 @@ class _ProfileTweetsState extends State<ProfileTweets> with AutomaticKeepAliveCl
   @override
   void initState() {
     super.initState();
-    _paging = CursorPagingController<String, TweetChain>(_fetchPage);
+    _feed = TweetFeedController(
+      profileRepostOwner: MutedRepostUser.fromUser(
+        idStr: widget.user.idStr,
+        screenName: widget.user.screenName,
+        name: widget.user.name,
+      ),
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final muted = context.read<MutedRepostsStore?>();
+    if (!identical(muted, _mutedRepostsStore)) {
+      _stopObservingMutedReposts?.call();
+      _mutedRepostsStore = muted;
+      if (muted != null) {
+        _feed.setMutedReposts(muted.state);
+        _stopObservingMutedReposts = muted.observer(onState: _feed.setMutedReposts);
+      }
+    }
   }
 
   @override
   void dispose() {
-    _paging.dispose();
+    _stopObservingMutedReposts?.call();
+    _feed.dispose();
     super.dispose();
   }
 
@@ -56,8 +77,8 @@ class _ProfileTweetsState extends State<ProfileTweets> with AutomaticKeepAliveCl
     return loadTweetsCounter;
   }
 
-  Future<CursorPage<String, TweetChain>> _fetchPage(String? cursor) async {
-    var result = await Twitter.getTweets(
+  Future<TweetPageResult> _loadPage(String? cursor) async {
+    final result = await Twitter.getTweets(
       widget.user.idStr!,
       widget.type,
       widget.pinnedTweets,
@@ -68,30 +89,23 @@ class _ProfileTweetsState extends State<ProfileTweets> with AutomaticKeepAliveCl
       incrementTweetsCounter: incrementLoadTweetsCounter,
     );
 
-    // Stop on an empty page, or when the cursor doesn't advance (or is gone), keeping the chains.
-    // X hands a fresh cursor even with an empty page.
-    final next = result.cursorBottom;
-    return (items: result.chains, nextCursor: result.chains.isEmpty || next == cursor ? null : next);
+    return (chains: result.chains, nextCursor: result.cursorBottom);
   }
 
   @override
   Widget build(BuildContext context) {
     super.build(context);
     final screenName = widget.user.screenName;
-    return RefreshIndicator(
-      onRefresh: () async => _paging.pagingController.refresh(),
-      child: PagedResults<TweetChain>(
-        controller: _paging.pagingController,
-        itemBuilder: (_, chain) =>
-            TweetConversation(id: chain.id, tweets: chain.tweets, username: screenName!, isPinned: chain.isPinned),
-        separator: const TweetSeparator(),
-        skeleton: const TweetsSkeleton(count: 2),
-        firstPageSkeleton: const TweetsSkeletonPage(),
-        errorPrefix: (l10n) => l10n.unable_to_load_the_tweets,
-        newPageErrorPrefix: (l10n) => l10n.unable_to_load_the_next_page_of_tweets,
-        errorScreenName: screenName,
-        emptyMessage: L10n.of(context).could_not_find_any_tweets_by_this_user,
-      ),
+    return PaginatedTweetList(
+      feed: _feed,
+      loadPage: _loadPage,
+      username: screenName,
+      onRefresh: () async {},
+      firstPageErrorPrefix: (l10n) => l10n.unable_to_load_the_tweets,
+      newPageErrorPrefix: (l10n) => l10n.unable_to_load_the_next_page_of_tweets,
+      errorScreenName: screenName,
+      showReleaseNotes: false,
+      emptyMessage: L10n.of(context).could_not_find_any_tweets_by_this_user,
     );
   }
 }

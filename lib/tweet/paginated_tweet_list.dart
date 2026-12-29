@@ -39,17 +39,24 @@ class TweetFeedController {
   /// Active instant client-side display filters ("Images only" / "Hide reposts").
   final ValueNotifier<FeedFilterOptions> filters = ValueNotifier(FeedFilterOptions.none);
 
+  /// Users whose pure reposts are hidden locally across all feeds and profiles.
+  final ValueNotifier<MutedReposts> mutedReposts = ValueNotifier(MutedReposts.empty);
+
   /// Mirrors [filters.value.onlyMedia] for existing listeners.
   final ValueNotifier<bool> onlyMedia = ValueNotifier(false);
   final ValueNotifier<int> hiddenCount = ValueNotifier(0);
   final ValueNotifier<bool> pausedByLimit = ValueNotifier(false);
   final ValueNotifier<bool> loadingMoreFiltered = ValueNotifier(false);
 
+  /// When set on a profile timeline, hiding this owner's reposts filters every pure repost
+  /// on the timeline even if the response omits the outer `tweet.user`.
+  final MutedRepostUser? profileRepostOwner;
+
   List<TweetChain> _rawItems = [];
   String? _rawNextCursor;
   bool _rawHasFetched = false;
 
-  TweetFeedController() {
+  TweetFeedController({this.profileRepostOwner}) {
     _paging = CursorPagingController<String, TweetChain>(_fetch);
   }
 
@@ -71,18 +78,59 @@ class TweetFeedController {
   /// Toggles the local "Hide reposts" projection without losing already-fetched raw posts.
   void setHideReposts(bool enabled) => setFilters(filters.value.copyWith(hideReposts: enabled));
 
+  bool get _isProfileOwnerMuted {
+    final owner = profileRepostOwner;
+    return owner != null && mutedReposts.value.containsUser(idStr: owner.idStr, screenName: owner.screenName);
+  }
+
+  /// Whether any feed toggle or applicable per-user repost mute is currently active.
+  bool get hasActiveFilters {
+    if (filters.value.isActive) return true;
+    if (profileRepostOwner != null) return _isProfileOwnerMuted;
+    return mutedReposts.value.isNotEmpty;
+  }
+
+  FeedFilterOptions get _effectiveFilters =>
+      _isProfileOwnerMuted ? filters.value.copyWith(hideReposts: true) : filters.value;
+
+  MutedReposts get _effectiveMutedReposts =>
+      profileRepostOwner != null ? MutedReposts.empty : mutedReposts.value;
+
+  /// Effective filter flags for empty-state and hidden-count notice copy.
+  FeedFilterOptions get noticeFilters => FeedFilterOptions(
+    onlyMedia: filters.value.onlyMedia,
+    hideReposts: filters.value.hideReposts || _isProfileOwnerMuted || (profileRepostOwner == null && mutedReposts.value.isNotEmpty),
+  );
+
+  bool _matchesChain(TweetChain chain) => chainMatchesFeedFilters(
+    chain,
+    _effectiveFilters,
+    mutedReposts: _effectiveMutedReposts,
+  );
+
+  void _reprojectLoadedItems() {
+    pausedByLimit.value = false;
+    if (!_rawHasFetched) return;
+    final projected = hasActiveFilters
+        ? _rawItems.where(_matchesChain).toList()
+        : List<TweetChain>.of(_rawItems);
+    hiddenCount.value = hasActiveFilters ? _rawItems.length - projected.length : 0;
+    _paging.replaceFirstPage(projected, _rawNextCursor);
+  }
+
   /// Updates local display filters without losing already-fetched raw posts.
   void setFilters(FeedFilterOptions next) {
     if (filters.value == next) return;
     filters.value = next;
     onlyMedia.value = next.onlyMedia;
-    pausedByLimit.value = false;
-    if (!_rawHasFetched) return;
-    final projected = next.isActive
-        ? _rawItems.where((chain) => chainMatchesFeedFilters(chain, next)).toList()
-        : List<TweetChain>.of(_rawItems);
-    hiddenCount.value = next.isActive ? _rawItems.length - projected.length : 0;
-    _paging.replaceFirstPage(projected, _rawNextCursor);
+    _reprojectLoadedItems();
+  }
+
+  /// Updates per-user muted reposts without losing already-fetched raw posts.
+  void setMutedReposts(MutedReposts next) {
+    if (mutedReposts.value == next) return;
+    mutedReposts.value = next;
+    _reprojectLoadedItems();
   }
 
   Future<CursorPage<String, TweetChain>> _fetch(String? cursor) async {
@@ -93,12 +141,11 @@ class TweetFeedController {
       hiddenCount.value = 0;
       pausedByLimit.value = false;
     }
-    final activeFilters = filters.value;
-    if (activeFilters.isActive) {
+    if (hasActiveFilters) {
       final bounded = await fetchBoundedMediaPage(
         cursor: cursor,
         fetchPage: _loader!,
-        matches: (chain) => chainMatchesFeedFilters(chain, activeFilters),
+        matches: _matchesChain,
       );
       _rawItems.addAll(bounded.rawItems);
       _rawNextCursor = bounded.nextCursor;
@@ -123,11 +170,10 @@ class TweetFeedController {
     loadingMoreFiltered.value = true;
     pausedByLimit.value = false;
     try {
-      final activeFilters = filters.value;
       final bounded = await fetchBoundedMediaPage(
         cursor: _rawNextCursor,
         fetchPage: loader,
-        matches: (chain) => chainMatchesFeedFilters(chain, activeFilters),
+        matches: _matchesChain,
       );
       _rawItems.addAll(bounded.rawItems);
       _rawNextCursor = bounded.nextCursor;
@@ -155,12 +201,11 @@ class TweetFeedController {
     // Before the first page, the spinner only shows while hasNextPage is true.
     if (hasFetched) controller.value = controller.value.copyWith(hasNextPage: false);
     try {
-      final activeFilters = filters.value;
-      if (activeFilters.isActive) {
+      if (hasActiveFilters) {
         final bounded = await fetchBoundedMediaPage(
           cursor: null,
           fetchPage: _loader!,
-          matches: (chain) => chainMatchesFeedFilters(chain, activeFilters),
+          matches: _matchesChain,
         );
         _rawItems = List<TweetChain>.of(bounded.rawItems);
         _rawNextCursor = bounded.nextCursor;
@@ -195,6 +240,7 @@ class TweetFeedController {
     refreshError.dispose();
     partialError.dispose();
     filters.dispose();
+    mutedReposts.dispose();
     onlyMedia.dispose();
     hiddenCount.dispose();
     pausedByLimit.dispose();
@@ -216,6 +262,8 @@ class PaginatedTweetList extends StatefulWidget {
   final ErrorPrefix firstPageErrorPrefix;
   final ErrorPrefix newPageErrorPrefix;
   final String emptyMessage;
+  final String? errorScreenName;
+  final bool showReleaseNotes;
 
   const PaginatedTweetList({
     super.key,
@@ -225,6 +273,8 @@ class PaginatedTweetList extends StatefulWidget {
     required this.firstPageErrorPrefix,
     required this.newPageErrorPrefix,
     required this.emptyMessage,
+    this.errorScreenName,
+    this.showReleaseNotes = true,
     this.onRefresh,
   });
 
@@ -245,6 +295,7 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
     feed.refreshError.addListener(_onControllerChanged);
     feed.partialError.addListener(_onControllerChanged);
     feed.filters.addListener(_onControllerChanged);
+    feed.mutedReposts.addListener(_onControllerChanged);
     feed.onlyMedia.addListener(_onControllerChanged);
     feed.hiddenCount.addListener(_onControllerChanged);
     feed.pausedByLimit.addListener(_onControllerChanged);
@@ -256,6 +307,7 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
     feed.refreshError.removeListener(_onControllerChanged);
     feed.partialError.removeListener(_onControllerChanged);
     feed.filters.removeListener(_onControllerChanged);
+    feed.mutedReposts.removeListener(_onControllerChanged);
     feed.onlyMedia.removeListener(_onControllerChanged);
     feed.hiddenCount.removeListener(_onControllerChanged);
     feed.pausedByLimit.removeListener(_onControllerChanged);
@@ -344,8 +396,9 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
       : ErrorCard(
           error: error.error, stackTrace: error.stackTrace, prefix: widget.firstPageErrorPrefix, onRetry: onRetry);
 
-  // Search results can't be refreshed, so they don't show the release notes
-  Widget _releaseNotes() => widget.onRefresh == null ? const SizedBox.shrink() : const ReleaseNotesBanner();
+  // Search results and profile tabs don't show the release notes
+  Widget _releaseNotes() =>
+      (widget.onRefresh == null || !widget.showReleaseNotes) ? const SizedBox.shrink() : const ReleaseNotesBanner();
 
   Widget _wrapWithRefresh(Widget child) {
     if (widget.onRefresh == null) return child;
@@ -367,9 +420,8 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
 
   Widget _scrollView(PagingState<int, TweetChain> state, NextPageCallback fetchNextPage) {
     final feed = widget.feed;
-    final activeFilters = feed.filters.value;
     final showPausedFooter =
-        activeFilters.isActive &&
+        feed.hasActiveFilters &&
         feed.pausedByLimit.value &&
         feed.rawHasMore &&
         feed.items.isNotEmpty &&
@@ -394,7 +446,7 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
             padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom),
             sliver: SliverToBoxAdapter(
               child: MediaFilterNotice(
-                filters: activeFilters,
+                filters: feed.noticeFilters,
                 hiddenCount: feed.hiddenCount.value,
                 hasMore: feed.rawHasMore,
                 pausedByLimit: feed.pausedByLimit.value,
@@ -408,12 +460,11 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
 
   Widget _emptyWidget() {
     final feed = widget.feed;
-    final activeFilters = feed.filters.value;
-    if (activeFilters.isActive && (feed.hasRawItems || feed.pausedByLimit.value)) {
+    if (feed.hasActiveFilters && (feed.hasRawItems || feed.pausedByLimit.value)) {
       if (feed.loadingMoreFiltered.value) return const TweetsSkeletonPage();
       return Center(
         child: MediaFilterNotice(
-          filters: activeFilters,
+          filters: feed.noticeFilters,
           hiddenCount: feed.hiddenCount.value,
           hasMore: feed.rawHasMore,
           pausedByLimit: feed.pausedByLimit.value,
@@ -436,6 +487,7 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
           newPageSkeleton: const NextTweetsSkeleton(),
           firstPageErrorPrefix: widget.firstPageErrorPrefix,
           newPageErrorPrefix: widget.newPageErrorPrefix,
+          errorScreenName: widget.errorScreenName,
           onRetry: fetchNextPage,
           empty: _emptyWidget(),
         ),

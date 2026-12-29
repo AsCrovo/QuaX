@@ -15,8 +15,14 @@ import '../subscriptions/fixtures.dart';
 
 Media _media(String type) => Media()..type = type;
 
+User _user({String? id, String? screenName, String? name}) => User()
+  ..idStr = id
+  ..screenName = screenName
+  ..name = name;
+
 TweetWithCard _tweet(
   String id, {
+  User? user,
   List<String> mediaTypes = const [],
   TweetWithCard? retweeted,
   TweetWithCard? quoted,
@@ -26,6 +32,7 @@ TweetWithCard _tweet(
 }) {
   final tweet = TweetWithCard()
     ..idStr = id
+    ..user = user
     ..text = 'post $id'
     ..isTombstone = isTombstone
     ..createdAt = createdAt ?? DateTime(2026, 12, 29, 12)
@@ -350,7 +357,7 @@ void main() {
       feed.setHideReposts(true);
       expect(
         feed.items.map((e) => e.id),
-        ['origText', 'origPhoto', 'quotePhoto'],
+        ['origText', 'origPhoto', 'qPhoto'],
         reason: 'Hide reposts removes pure reposts and keeps originals and quotes',
       );
       expect(feed.hiddenCount.value, 2, reason: 'Two pure repost chains are counted as hidden');
@@ -359,7 +366,7 @@ void main() {
       feed.setFilters(const FeedFilterOptions(onlyMedia: true, hideReposts: true));
       expect(
         feed.items.map((e) => e.id),
-        ['origPhoto', 'quotePhoto'],
+        ['origPhoto', 'qPhoto'],
         reason: 'Combined AND filter keeps only non-repost chains with photos or GIFs',
       );
       expect(feed.hiddenCount.value, 3, reason: 'Counts origText and both pure reposts as hidden');
@@ -601,6 +608,178 @@ void main() {
 
       model.setFilters(FeedFilterOptions.none);
       expect(model.state.visiblePosts, hasLength(7), reason: 'Clearing filters restores every cached/fetched chain');
+    });
+
+    test('Should mute pure reposts from muted users without affecting originals or inner authors', () async {
+      final chunk = SharedSearchFeedChunk([account('a')], includeReplies: true, includeRetweets: true);
+      final base = DateTime(2026, 12, 29, 12);
+      final spammer = _user(id: 'u_spam', screenName: 'Spammer', name: 'Spammer');
+      final friend = _user(id: 'u_friend', screenName: 'Friend', name: 'Friend');
+      final spammerRt = _chain(
+        'spamRt',
+        [_tweet('s1', user: spammer, retweeted: _tweet('i1', user: friend, mediaTypes: ['photo']), createdAt: base)],
+      );
+      final friendRtOfSpammer = _chain(
+        'friendRtOfSpammer',
+        [
+          _tweet(
+            'f1',
+            user: friend,
+            retweeted: _tweet('i2', user: spammer, mediaTypes: ['photo']),
+            createdAt: base.subtract(const Duration(minutes: 1)),
+          ),
+        ],
+      );
+      final spammerOrig = _chain(
+        'spamOrig',
+        [_tweet('s2', user: spammer, mediaTypes: ['photo'], createdAt: base.subtract(const Duration(minutes: 2)))],
+      );
+      final cache = _MemoryFeedCache(pages: {chunk.hash: [CachedPage([spammerRt, friendRtOfSpammer, spammerOrig], null)]});
+      final model = ShownFeedModel(cache: cache, chunks: [chunk], onAuthors: (_) {});
+      addTearDown(model.destroy);
+      await model.open();
+
+      final muted = MutedReposts.empty.add(const MutedRepostUser(idStr: 'u_spam', screenName: 'Spammer', name: 'Spammer'));
+      model.setMutedReposts(muted);
+      expect(
+        model.state.visiblePosts.map((c) => c.id),
+        ['friendRtOfSpammer', 'spamOrig'],
+        reason: 'Only pure reposts where OUTER reposter is muted are filtered out',
+      );
+      expect(model.state.hiddenCount, 1, reason: 'Counts only the muted user repost');
+      expect(model.state.noticeFilters, const FeedFilterOptions(hideReposts: true),
+          reason: 'Notice copy reflects repost hiding when only per-user mute is active');
+      expect(model.feed.shown, hasLength(3), reason: 'Underlying ShownFeed stays unfiltered');
+    });
+  });
+
+  group('Per-user muted reposts model, persistence, and profile paging', () {
+    test('Should match by idStr and case-insensitive screenName fallback and upgrade handle-only entries', () {
+      const byHandle = MutedRepostUser(screenName: 'Alice');
+      const byId = MutedRepostUser(idStr: '101', screenName: 'alice', name: 'Alice Art');
+
+      var muted = MutedReposts.empty.add(byHandle);
+      expect(muted.containsUser(screenName: 'ALICE'), isTrue, reason: 'Case-insensitive handle fallback matches');
+      expect(muted.containsUser(idStr: '101'), isFalse, reason: 'Unrelated id alone does not match handle-only entry');
+
+      muted = muted.add(byId);
+      expect(muted.length, 1, reason: 'Adding entry with idStr upgrades previous handle-only entry');
+      expect(muted.containsUser(idStr: '101'), isTrue, reason: 'Matches by idStr');
+      expect(muted.containsUser(screenName: 'ALICE'), isTrue, reason: 'Also matches by lowercase screenName');
+      expect(muted.containsUser(idStr: '999', screenName: 'bob'), isFalse, reason: 'Other users do not match');
+
+      muted = muted.remove(byHandle);
+      expect(muted.isEmpty, isTrue, reason: 'Removing by handle clears upgraded id-keyed entry cleanly');
+    });
+
+    test('Should check OUTER reposter only and combine orthogonally with onlyMedia', () {
+      final spammer = _user(id: '10', screenName: 'spammer', name: 'Spammer');
+      final artist = _user(id: '20', screenName: 'artist', name: 'Artist');
+      final muted = MutedReposts.empty.add(const MutedRepostUser(idStr: '10', screenName: 'spammer', name: 'Spammer'));
+
+      final spammerRtPhoto = _tweet('1', user: spammer, retweeted: _tweet('1i', user: artist, mediaTypes: ['photo']));
+      final artistRtSpammerPhoto = _tweet('2', user: artist, retweeted: _tweet('2i', user: spammer, mediaTypes: ['photo']));
+      final spammerOrigText = _tweet('3', user: spammer);
+      final spammerOrigPhoto = _tweet('4', user: spammer, mediaTypes: ['photo']);
+      final spammerQuotePhoto = _tweet('5', user: spammer, quoted: _tweet('5q', user: artist, mediaTypes: ['photo']));
+      final spammerRtOfQuote = _tweet(
+        '6',
+        user: spammer,
+        retweeted: _tweet('6i', user: artist, quoted: _tweet('6q', user: artist, mediaTypes: ['photo'])),
+      );
+
+      expect(isRepostFromMutedUser(spammerRtPhoto, muted), isTrue, reason: 'Outer reposter is muted');
+      expect(isRepostFromMutedUser(artistRtSpammerPhoto, muted), isFalse, reason: 'Inner author is ignored');
+      expect(isRepostFromMutedUser(spammerOrigPhoto, muted), isFalse, reason: 'Original post is never muted');
+      expect(isRepostFromMutedUser(spammerQuotePhoto, muted), isFalse, reason: 'Quote post is never muted');
+      expect(isRepostFromMutedUser(spammerRtOfQuote, muted), isTrue, reason: 'Repost of quote by muted user is muted');
+
+      const onlyMedia = FeedFilterOptions(onlyMedia: true);
+      expect(tweetMatchesFeedFilters(spammerRtPhoto, onlyMedia, mutedReposts: muted), isFalse,
+          reason: 'Muted repost photo is hidden even with onlyMedia on');
+      expect(tweetMatchesFeedFilters(artistRtSpammerPhoto, onlyMedia, mutedReposts: muted), isTrue,
+          reason: 'Unmuted artist reposting muted user photo stays visible');
+      expect(tweetMatchesFeedFilters(spammerOrigText, onlyMedia, mutedReposts: muted), isFalse,
+          reason: 'Original text still excluded by onlyMedia');
+      expect(tweetMatchesFeedFilters(spammerOrigPhoto, onlyMedia, mutedReposts: muted), isTrue,
+          reason: 'Muted user original photo stays visible');
+      expect(tweetMatchesFeedFilters(spammerQuotePhoto, onlyMedia, mutedReposts: muted), isTrue,
+          reason: 'Muted user quote with photo stays visible');
+      expect(tweetMatchesFeedFilters(spammerRtOfQuote, onlyMedia, mutedReposts: muted), isFalse,
+          reason: 'Muted user repost of quote is hidden');
+    });
+
+    test('Should persist muted users independently via PrefService and MutedRepostsStore', () async {
+      final prefs = PrefServiceCache(defaults: const {});
+      await setOnlyMediaEnabled(prefs, '-1', true);
+      await setHideRepostsEnabled(prefs, 'for_you', true);
+
+      final store = MutedRepostsStore(prefs);
+      addTearDown(store.destroy);
+      const alice = MutedRepostUser(idStr: '101', screenName: 'alice', name: 'Alice');
+      const bob = MutedRepostUser(screenName: 'bob');
+
+      await store.mute(alice);
+      await store.toggle(bob);
+      expect(store.state.length, 2, reason: 'Both users are persisted');
+      expect(store.isMuted(idStr: '101'), isTrue, reason: 'Alice is muted by idStr');
+      expect(store.isMuted(screenName: 'BOB'), isTrue, reason: 'Bob is muted by handle fallback');
+      expect(isOnlyMediaEnabled(prefs, '-1'), isTrue, reason: 'Existing onlyMedia pref untouched');
+      expect(isHideRepostsEnabled(prefs, 'for_you'), isTrue, reason: 'Existing hideReposts pref untouched');
+
+      final reloaded = MutedRepostsStore(prefs);
+      addTearDown(reloaded.destroy);
+      expect(reloaded.state.users.map((u) => u.displayHandle), ['@alice', '@bob'],
+          reason: 'Reloaded store restores sorted muted users');
+
+      await store.toggle(alice);
+      expect(store.isMuted(idStr: '101'), isFalse, reason: 'Toggle removes Alice');
+      await store.clearAll();
+      expect(readMutedReposts(prefs).isEmpty, isTrue, reason: 'clearAll persists empty map');
+
+      await prefs.set<String>(optionMutedRepostUsers, 'broken-json');
+      expect(readMutedReposts(prefs).isEmpty, isTrue, reason: 'Malformed JSON falls back safely');
+    });
+
+    test('Should filter profile reposts even when outer tweet.user is null and enforce 5-page cap', () async {
+      const owner = MutedRepostUser(idStr: 'u_prof', screenName: 'ArtistRT', name: 'Artist RT');
+      final feed = TweetFeedController(profileRepostOwner: owner);
+      addTearDown(feed.dispose);
+
+      final pageMap = <String?, ({List<TweetChain> chains, String? nextCursor})>{
+        null: (
+          chains: [
+            _chain('rtNoUser', [_tweet('rt0', retweeted: _tweet('i0'))]),
+            _chain('orig0', [_tweet('o0')]),
+          ],
+          nextCursor: 'c1',
+        ),
+        for (var i = 1; i <= 5; i++)
+          'c$i': (
+            chains: [_chain('rtExtra$i', [_tweet('rte$i', retweeted: _tweet('ie$i'))])],
+            nextCursor: 'c${i + 1}',
+          ),
+        'c6': (chains: [_chain('quote6', [_tweet('q6', quoted: _tweet('qi6'))])], nextCursor: null),
+      };
+      feed.loader = (cursor) async => pageMap[cursor]!;
+
+      await feed.softRefresh();
+      expect(feed.items, hasLength(2), reason: 'Unmuted profile shows repost and original');
+
+      feed.setMutedReposts(MutedReposts.empty.add(owner));
+      expect(feed.items.map((e) => e.id), ['orig0'], reason: 'Profile owner mute hides pure repost even without outer user');
+      expect(feed.hiddenCount.value, 1, reason: 'Counts hidden profile repost');
+      expect(feed.noticeFilters, const FeedFilterOptions(hideReposts: true), reason: 'Notice copy says reposts hidden');
+
+      await feed.resumeFilteredLoad();
+      expect(feed.pausedByLimit.value, isTrue, reason: 'Enforces 5-page auto-fetch cap on repost-heavy profile');
+
+      await feed.resumeFilteredLoad();
+      expect(feed.items.map((e) => e.id), ['orig0', 'quote6'], reason: 'Resume finds quote tweet on page 6');
+      expect(feed.pausedByLimit.value, isFalse, reason: 'Pause clears once visible post is loaded');
+
+      feed.setMutedReposts(MutedReposts.empty);
+      expect(feed.items, hasLength(8), reason: 'Unmuting restores all fetched reposts instantly');
     });
   });
 }

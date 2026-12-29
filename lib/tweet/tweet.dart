@@ -24,6 +24,7 @@ import 'package:quax/tweet/_expandable_tweet_text.dart';
 import 'package:quax/tweet/_card.dart';
 import 'package:quax/tweet/_media.dart';
 import 'package:quax/tweet/_more_actions_sheet.dart';
+import 'package:quax/tweet/media_filter.dart';
 import 'package:quax/tweet/tweet_action_display.dart';
 import 'package:quax/tweet/tweet_actions.dart';
 import 'package:quax/tweet/tweet_card_style.dart';
@@ -267,9 +268,22 @@ class TweetTileState extends State<TweetTile> {
       parseTweetActions(PrefService.of(context).get<String>(optionTweetActions));
 
   /// Opens the actions left out of the bar.
+  MutedRepostUser? _reposterMuteTarget() {
+    if (!isPureRepost(tweet)) return null;
+    final reposter = tweet.user;
+    return MutedRepostUser.fromUser(
+      idStr: reposter?.idStr,
+      screenName: reposter?.screenName,
+      name: reposter?.name,
+    );
+  }
+
+  bool _canToggleRepostMute() =>
+      !isQuotedTweet && context.read<MutedRepostsStore?>() != null && _reposterMuteTarget() != null;
+
   Widget? _buildMoreButton(_PostData data) {
     final actions = _actionsConfig.disabled.where(data.isAvailable).toList();
-    if (actions.isEmpty) return null;
+    if (actions.isEmpty && !_canToggleRepostMute()) return null;
     return FooterButton(
       icon: Icon(Icons.more_horiz, size: 20, color: buttonsColor(context), semanticLabel: L10n.of(context).more),
       padding: const EdgeInsetsDirectional.only(start: 12, top: 2, bottom: 2),
@@ -350,15 +364,27 @@ class TweetTileState extends State<TweetTile> {
       };
 
   void _showMoreActions(_PostData data, List<TweetAction> actions) {
-    showMoreActionsSheet(
-        context,
-        actions
-            .map((a) => MoreActionsEntry(
-                icon: _menuIcon(a, data.tweet),
-                label: tweetActionLabel(context, a),
-                count: data.count(a),
-                onTap: _actionCallback(a, data)))
-            .toList());
+    final entries = actions
+        .map((a) => MoreActionsEntry(
+            icon: _menuIcon(a, data.tweet),
+            label: tweetActionLabel(context, a),
+            count: data.count(a),
+            onTap: _actionCallback(a, data)))
+        .toList();
+    final mutedStore = context.read<MutedRepostsStore?>();
+    final reposter = _reposterMuteTarget();
+    if (!isQuotedTweet && mutedStore != null && reposter != null) {
+      final isMuted = mutedStore.isMuted(idStr: reposter.idStr, screenName: reposter.screenName);
+      final l10n = L10n.of(context);
+      entries.add(MoreActionsEntry(
+        icon: Icons.repeat,
+        label: isMuted
+            ? l10n.show_reposts_from_user(reposter.displayHandle)
+            : l10n.hide_reposts_from_user(reposter.displayHandle),
+        onTap: () => mutedStore.toggle(reposter),
+      ));
+    }
+    showMoreActionsSheet(context, entries);
   }
 
   Widget _buildLikeButton(_PostData data) {

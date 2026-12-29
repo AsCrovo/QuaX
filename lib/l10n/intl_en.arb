@@ -121,6 +121,10 @@
   "@clear_filters": {
     "description": "Action to turn off active local feed display filters"
   },
+  "clear_muted_repost_users": "Restore all",
+  "@clear_muted_repost_users": {
+    "description": "Action to restore reposts from all muted users"
+  },
   "clickToShowMore": "Show more",
   "@clickToShowMore": {},
   "close": "Close",
@@ -422,6 +426,14 @@
   },
   "hide_reposts_description": "Hide pure reposts locally; keep originals and quotes",
   "@hide_reposts_description": {},
+  "hide_reposts_from_user": "Hide reposts from {handle}",
+  "@hide_reposts_from_user": {
+    "placeholders": {
+      "handle": {
+        "type": "String"
+      }
+    }
+  },
   "hide_reposts_hidden_count": "{count, plural, one{1 repost hidden} other{{count} reposts hidden}}",
   "@hide_reposts_hidden_count": {
     "placeholders": {
@@ -432,6 +444,10 @@
   },
   "hide_sensitive_tweets": "Hide sensitive posts",
   "@hide_sensitive_tweets": {},
+  "hide_user_reposts": "Hide reposts",
+  "@hide_user_reposts": {
+    "description": "Profile chip toggling whether this user's reposts are hidden"
+  },
   "home": "Home",
   "@home": {},
   "home_summary": "Pages shown and their order",
@@ -660,6 +676,20 @@
   "@mute_video_description": {},
   "mute_videos": "Mute videos",
   "@mute_videos": {},
+  "muted_repost_users": "Hidden repost users",
+  "@muted_repost_users": {
+    "description": "Title and menu entry for managing users whose reposts are hidden"
+  },
+  "muted_repost_users_count": "{count, plural, zero{None hidden} one{1 user hidden} other{{count} users hidden}}",
+  "@muted_repost_users_count": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "muted_repost_users_empty": "No users have their reposts hidden yet. You can hide them from a profile page or a repost menu.",
+  "@muted_repost_users_empty": {},
   "n_accounts": "{count, plural, one{1 account} other{{count} accounts}}",
   "@n_accounts": {},
   "n_communities": "{count, plural, one{{count} community} other{{count} communities}}",
@@ -1147,6 +1177,14 @@
   "@show_navigation_labels": {},
   "show_original": "Show original",
   "@show_original": {},
+  "show_reposts_from_user": "Show reposts from {handle}",
+  "@show_reposts_from_user": {
+    "placeholders": {
+      "handle": {
+        "type": "String"
+      }
+    }
+  },
   "skip": "Skip",
   "@skip": {
     "description": "Button skipping an optional step of the welcome wizard"
@@ -1348,6 +1386,10 @@
   "@use_true_black_for_the_dark_mode_theme": {},
   "user_not_found": "User not found",
   "@user_not_found": {},
+  "user_reposts_hidden": "Reposts hidden",
+  "@user_reposts_hidden": {
+    "description": "Profile chip label when this user's reposts are currently hidden"
+  },
   "username": "Username",
   "@username": {},
   "version": "Version",

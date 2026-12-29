@@ -69,6 +69,7 @@ class _FeedTweetListState extends State<FeedTweetList> {
   int _anchor = 0;
   bool _anchorPlaced = false;
   FeedFilterOptions? _lastFilters;
+  MutedReposts? _lastMutedReposts;
 
   @override
   void didChangeDependencies() {
@@ -200,7 +201,10 @@ class _FeedTweetListState extends State<FeedTweetList> {
   Widget _content(ShownFeedView view) {
     // The list opens once it is built from the cache
     if (view.feed.generation == 0) return const TweetsSkeletonPage();
-    if (_lastFilters != null && _lastFilters != view.filters) {
+    final filtersChanged =
+        (_lastFilters != null && _lastFilters != view.filters) ||
+        (_lastMutedReposts != null && _lastMutedReposts != view.mutedReposts);
+    if (filtersChanged) {
       _anchor = 0;
       _centerKey = UniqueKey();
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -210,6 +214,7 @@ class _FeedTweetListState extends State<FeedTweetList> {
       });
     }
     _lastFilters = view.filters;
+    _lastMutedReposts = view.mutedReposts;
     _placeAnchorOnce(view.visiblePosts);
     return RefreshIndicator(
       key: _refreshKey,
@@ -325,7 +330,7 @@ class _BottomOfFeed extends StatelessWidget {
     }
     if (view.hasActiveFilters && view.pausedByLimit && view.feed.hasMore) {
       return MediaFilterNotice(
-        filters: view.filters,
+        filters: view.noticeFilters,
         hiddenCount: view.hiddenCount,
         hasMore: view.feed.hasMore,
         pausedByLimit: view.pausedByLimit,
@@ -365,7 +370,7 @@ class _FilteredEmptyFeed extends StatelessWidget {
             hasScrollBody: false,
             child: Center(
               child: MediaFilterNotice(
-                filters: view.filters,
+                filters: view.noticeFilters,
                 hiddenCount: view.hiddenCount,
                 hasMore: view.feed.hasMore,
                 pausedByLimit: view.pausedByLimit,

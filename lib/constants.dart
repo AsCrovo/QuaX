@@ -41,6 +41,7 @@ const optionDisableWarningsForUnrelatedPostsInFeed = 'disable_warnings_for_unrel
 const optionKeepFeedOffset = 'keep_feed_offset';
 const optionOnlyMediaFeeds = 'feeds.only_media';
 const optionHideRepostsFeeds = 'feeds.hide_reposts';
+const optionMutedRepostUsers = 'feeds.muted_repost_users';
 
 const alwaysShowFullTweetContents = 'always_show_full_tweet_contents';
 

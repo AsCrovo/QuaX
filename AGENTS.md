@@ -23,10 +23,12 @@
 
 | 模块 | 路径 | 职责 |
 | --- | --- | --- |
-| 过滤核心 | `lib/tweet/media_filter.dart` | `FeedFilterOptions`、纯函数谓词、`isPureRepost`、`PrefService` 独立持久化、`FeedFilterStore` / `OnlyMediaStore`、`fetchBoundedMediaPage` |
-| 过滤 UI | `lib/tweet/media_filter_widgets.dart` | `OnlyMediaToggleButton`、`HideRepostsToggleButton`、`FeedFilterMenuButton`（带激活角标 + 双开关快速面板）、`FeedFilterSwitches`、`MediaFilterNotice` |
+| 过滤核心 | `lib/tweet/media_filter.dart` | `FeedFilterOptions`、`MutedRepostUser` / `MutedReposts`、`isPureRepost`、`isRepostFromMutedUser`、`PrefService` 独立持久化、`FeedFilterStore` / `MutedRepostsStore` / `OnlyMediaStore`、`fetchBoundedMediaPage` |
+| 过滤 UI | `lib/tweet/media_filter_widgets.dart` | `OnlyMediaToggleButton`、`HideRepostsToggleButton`、`FeedFilterMenuButton`（带激活角标 + 双开关快速面板）、`FeedFilterSwitches`、`MutedRepostUsersTile` / `showMutedRepostUsersSheet`、`MediaFilterNotice` |
 | 分组 Feed 外壳 | `lib/group/_feed_shell.dart` | 提供 `FeedFilterStore`；Groups/Following 使用紧凑 `FeedFilterMenuButton`（防 360dp 窄屏挤爆标题），For You 使用双一键 `DiscButton` |
-| 分组过滤菜单 | `lib/group/_settings.dart` | `showFeedSettings()` 分区展示「即时显示筛选」（仅含图片 / 隐藏转帖）与「拉取选项（X API）」（含原生 `include_retweets`） |
+| 分组过滤菜单 | `lib/group/_settings.dart` | `showFeedSettings()` 分区展示「即时显示筛选」（仅含图片 / 隐藏转帖 / 已隐藏转帖的用户）与「拉取选项（X API）」（含原生 `include_retweets`） |
+| 用户主页 | `lib/profile/profile.dart` / `lib/profile/_tweets.dart` | 简介下方提供「隐藏 TA 的转帖 / 已隐藏 TA 的转帖」切换芯片；`Tweets` / `Replies` tab 复用 `TweetFeedController` + `PaginatedTweetList` 过滤并支持有界 5 页补拉 |
+| 推文卡片菜单 | `lib/tweet/tweet.dart` | 纯转帖在更多菜单中提供一键「隐藏 @xxx 的转帖 / 恢复显示 @xxx 的转帖」（按外层转发者 `this.tweet.user` 识别） |
 | 分组数据模型 | `lib/group/shown_feed_model.dart` | `ShownFeedView.visiblePosts` 纯投影（`FeedFilterOptions`）与有界 `loadMore()` |
 | 分组列表 UI | `lib/group/feed_tweet_list.dart` | 切换任意过滤项时重置滚动锚点，区分暂停上限与真到底并展示对应文案 |
 | 通用分页列表 | `lib/tweet/paginated_tweet_list.dart` | `TweetFeedController` 保留 `_rawItems`，支持瞬时切换 `filters` 与 `resumeFilteredLoad()` |
@@ -39,14 +41,17 @@
 
 - **「仅含图片」**：`defaultMediaFilterTypes = {'photo', 'animated_gif'}`（**排除** `'video'`），统一读 `tweet.extendedEntities?.media`；解包 `retweetedStatusWithCard` 并检查 `quotedStatusWithCard`，跳过 `isTombstone == true` 与 `birdwatchQuotedStatus`。
 - **「隐藏转帖」**：精准识别纯转帖（`tweet.retweetedStatusWithCard != null`）；开启时过滤纯转帖与转帖引用，**保留原创与引用推文**（引用推文有作者本人发言）。
+- **「对单个用户隐藏转帖」**：全局 `MutedRepostsStore` 维护已屏蔽转帖用户（以 `idStr` 为主键，支持无 `idStr` 时大小写不敏感 `screenName` 兜底，且获得 `idStr` 时自动升级旧条目）。纯转帖仅检查**外层转发者** `tweet.user`（绝不误伤原作者），仍保留该用户原创与引用推文；在用户主页 `Tweets`/`Replies` 上即使响应省略外层 `tweet.user` 也会拦截纯转帖。
 - **正交叠加（AND）**：
   - 仅开「仅含图片」：保持 v5.0.1 既有行为（保留带图转帖/引用）；
   - 仅开「隐藏转帖」：隐藏所有纯转帖，保留所有原创与引用（不限文字/图片/视频）；
-  - 同时开启：仅保留非纯转帖且含静态图/动图的推文（原创带图或引用带图）。
+  - 单用户屏蔽转帖：全页面隐藏该用户作为外层转发者的纯转帖；
+  - 任意组合叠加：按 AND 判定（任意一条不通过即过滤）。
 - **线程粒度**：按 `TweetChain` 判定（`chain.tweets.any(matches)`）。
-- **持久化**：使用 `PrefService` 两个独立 JSON 字符串键（免 DB 迁移，兼容旧配置，互不覆盖）：
+- **持久化**：使用 `PrefService` 三个独立 JSON 字符串键（免 DB 迁移，兼容旧配置，互不覆盖）：
   - `optionOnlyMediaFeeds = 'feeds.only_media'`
   - `optionHideRepostsFeeds = 'feeds.hide_reposts'`
+  - `optionMutedRepostUsers = 'feeds.muted_repost_users'`
   - Key 规则：分组 `groupId`（主 Feed 为 `'-1'`）、For You `'for_you'`、X 列表 `'list:<id>'`、社群 `'community:<id>'`、书签/喜欢 `'saved'`。
 - **防空页护栏**：
   - 单次触发最多自动补拉 `maxAutoPagesPerLoad = 5` 页（遵守 `RequestRegulator` 防限流/封号）。

@@ -24,6 +24,9 @@ class ShownFeedView {
   /// Active instant client-side display filters ("Images only" / "Hide reposts").
   final FeedFilterOptions filters;
 
+  /// Users whose pure reposts are hidden locally across all feeds and profiles.
+  final MutedReposts? mutedReposts;
+
   /// Whether the last [ShownFeedModel.loadMore] stopped at [maxAutoPagesPerLoad] without finding a visible post.
   final bool pausedByLimit;
 
@@ -33,6 +36,7 @@ class ShownFeedView {
     this.bottomError,
     this.hasUnrelatedPosts = false,
     this.filters = FeedFilterOptions.none,
+    this.mutedReposts,
     this.pausedByLimit = false,
   });
 
@@ -40,12 +44,19 @@ class ShownFeedView {
 
   bool get hideReposts => filters.hideReposts;
 
-  bool get hasActiveFilters => filters.isActive;
+  bool get hasMutedReposts => mutedReposts?.isNotEmpty ?? false;
 
-  List<TweetChain> get visiblePosts =>
-      filters.isActive ? feed.shown.where((chain) => chainMatchesFeedFilters(chain, filters)).toList() : feed.shown;
+  bool get hasActiveFilters => filters.isActive || hasMutedReposts;
 
-  int get hiddenCount => filters.isActive ? feed.shown.length - visiblePosts.length : 0;
+  /// Effective notice filters combining global toggles and per-user repost muting.
+  FeedFilterOptions get noticeFilters =>
+      FeedFilterOptions(onlyMedia: filters.onlyMedia, hideReposts: filters.hideReposts || hasMutedReposts);
+
+  List<TweetChain> get visiblePosts => hasActiveFilters
+      ? feed.shown.where((chain) => chainMatchesFeedFilters(chain, filters, mutedReposts: mutedReposts)).toList()
+      : feed.shown;
+
+  int get hiddenCount => hasActiveFilters ? feed.shown.length - visiblePosts.length : 0;
 }
 
 /// The list of one view of a feed: built from the cache, rebuilt on demand, and going down page by page.
@@ -95,6 +106,7 @@ class ShownFeedModel extends Store<ShownFeedView> {
           loadingMore: state.loadingMore,
           hasUnrelatedPosts: unrelated.isNotEmpty,
           filters: state.filters,
+          mutedReposts: state.mutedReposts,
         ),
       );
     } finally {
@@ -130,6 +142,22 @@ class ShownFeedModel extends Store<ShownFeedView> {
         bottomError: state.bottomError,
         hasUnrelatedPosts: state.hasUnrelatedPosts,
         filters: next,
+        mutedReposts: state.mutedReposts,
+      ),
+    );
+  }
+
+  /// Updates the per-user muted reposts projection without touching cached chunks.
+  void setMutedReposts(MutedReposts next) {
+    if (state.mutedReposts == next) return;
+    update(
+      ShownFeedView(
+        feed,
+        loadingMore: state.loadingMore,
+        bottomError: state.bottomError,
+        hasUnrelatedPosts: state.hasUnrelatedPosts,
+        filters: state.filters,
+        mutedReposts: next,
       ),
     );
   }
@@ -199,6 +227,7 @@ class ShownFeedModel extends Store<ShownFeedView> {
       bottomError: state.bottomError,
       hasUnrelatedPosts: hasUnrelatedPosts ?? state.hasUnrelatedPosts,
       filters: state.filters,
+      mutedReposts: state.mutedReposts,
       pausedByLimit: state.pausedByLimit,
     ),
   );
@@ -210,6 +239,7 @@ class ShownFeedModel extends Store<ShownFeedView> {
       bottomError: bottomError,
       hasUnrelatedPosts: state.hasUnrelatedPosts,
       filters: state.filters,
+      mutedReposts: state.mutedReposts,
       pausedByLimit: pausedByLimit,
     ),
   );

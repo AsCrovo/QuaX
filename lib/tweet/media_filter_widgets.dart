@@ -114,61 +114,78 @@ class FeedFilterMenuButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final target = store ?? context.read<FeedFilterStore?>();
     if (target == null) return const SizedBox.shrink();
+    final mutedStore = context.read<MutedRepostsStore?>();
 
     return ScopedBuilder<FeedFilterStore, FeedFilterOptions>(
       key: ValueKey('${target.key}-menu'),
       store: target,
       onState: (context, filters) {
-        final count = filters.activeCount;
-        final isActive = count > 0;
-        final colors = Theme.of(context).colorScheme;
-        final label = L10n.of(context).feed_display_filters;
-        return Stack(
-          clipBehavior: Clip.none,
-          alignment: Alignment.center,
-          children: [
-            Tooltip(
-              message: label,
-              child: IconButton(
-                onPressed: () => showFeedFiltersSheet(context, target),
-                icon: Icon(
-                  isActive ? Icons.filter_alt : Icons.filter_alt_outlined,
-                  semanticLabel: label,
-                ),
-                style: isActive ? _activeDiscStyle(context) : discStyle(context),
-              ),
+        if (mutedStore == null) {
+          return _buildButton(context, target, filters, 0, null);
+        }
+        return ScopedBuilder<MutedRepostsStore, MutedReposts>(
+          store: mutedStore,
+          onState: (context, muted) => _buildButton(context, target, filters, muted.length, mutedStore),
+        );
+      },
+    );
+  }
+
+  Widget _buildButton(
+    BuildContext context,
+    FeedFilterStore target,
+    FeedFilterOptions filters,
+    int mutedCount,
+    MutedRepostsStore? mutedStore,
+  ) {
+    final count = filters.activeCount + (mutedCount > 0 ? 1 : 0);
+    final isActive = count > 0;
+    final colors = Theme.of(context).colorScheme;
+    final label = L10n.of(context).feed_display_filters;
+    return Stack(
+      clipBehavior: Clip.none,
+      alignment: Alignment.center,
+      children: [
+        Tooltip(
+          message: label,
+          child: IconButton(
+            onPressed: () => showFeedFiltersSheet(context, target, mutedStore: mutedStore),
+            icon: Icon(
+              isActive ? Icons.filter_alt : Icons.filter_alt_outlined,
+              semanticLabel: label,
             ),
-            if (isActive)
-              PositionedDirectional(
-                top: 4,
-                end: 4,
-                child: IgnorePointer(
-                  child: ExcludeSemantics(
-                    child: Container(
-                      constraints: const BoxConstraints(minWidth: 16, minHeight: 16),
-                      padding: const EdgeInsets.symmetric(horizontal: 4),
-                      decoration: BoxDecoration(
-                        color: colors.primaryContainer,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: colors.surface, width: 1.5),
-                      ),
-                      alignment: Alignment.center,
-                      child: Text(
-                        '$count',
-                        style: TextStyle(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w700,
-                          color: colors.onPrimaryContainer,
-                          height: 1.0,
-                        ),
-                      ),
+            style: isActive ? _activeDiscStyle(context) : discStyle(context),
+          ),
+        ),
+        if (isActive)
+          PositionedDirectional(
+            top: 4,
+            end: 4,
+            child: IgnorePointer(
+              child: ExcludeSemantics(
+                child: Container(
+                  constraints: const BoxConstraints(minWidth: 16, minHeight: 16),
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  decoration: BoxDecoration(
+                    color: colors.primaryContainer,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: colors.surface, width: 1.5),
+                  ),
+                  alignment: Alignment.center,
+                  child: Text(
+                    '$count',
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      color: colors.onPrimaryContainer,
+                      height: 1.0,
                     ),
                   ),
                 ),
               ),
-          ],
-        );
-      },
+            ),
+          ),
+      ],
     );
   }
 }
@@ -207,8 +224,77 @@ class FeedFilterSwitches extends StatelessWidget {
   }
 }
 
+/// Entry row displaying how many users have their reposts hidden and opening the manager sheet.
+class MutedRepostUsersTile extends StatelessWidget {
+  final MutedRepostsStore store;
+
+  const MutedRepostUsersTile({super.key, required this.store});
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    return ScopedBuilder<MutedRepostsStore, MutedReposts>(
+      store: store,
+      onState: (context, muted) => ListTile(
+        leading: const Icon(Icons.person_off_outlined),
+        title: Text(l10n.muted_repost_users),
+        subtitle: Text(l10n.muted_repost_users_count(muted.length)),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => showMutedRepostUsersSheet(context, store),
+      ),
+    );
+  }
+}
+
+/// Opens a sheet listing all users whose reposts are hidden, with one-tap restore per user or all.
+void showMutedRepostUsersSheet(BuildContext context, MutedRepostsStore store) {
+  showListSheet<void>(context, (sheetContext) {
+    final l10n = L10n.of(sheetContext);
+    return ScopedBuilder<MutedRepostsStore, MutedReposts>(
+      store: store,
+      onState: (context, muted) {
+        final users = muted.users;
+        return ListSheet(
+          title: l10n.muted_repost_users,
+          footer: users.isNotEmpty
+              ? ListTile(
+                  leading: const Icon(Icons.restore),
+                  title: Text(l10n.clear_muted_repost_users),
+                  onTap: () => store.clearAll(),
+                )
+              : null,
+          children: users.isEmpty
+              ? [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+                    child: Text(
+                      l10n.muted_repost_users_empty,
+                      style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
+                    ),
+                  ),
+                ]
+              : [
+                  for (final user in users)
+                    ListTile(
+                      leading: const Icon(Icons.repeat),
+                      title: Text(user.name ?? user.displayHandle),
+                      subtitle: user.name != null && user.screenName.isNotEmpty ? Text(user.displayHandle) : null,
+                      trailing: IconButton(
+                        tooltip: l10n.show_reposts_from_user(user.displayHandle),
+                        icon: Icon(Icons.close, semanticLabel: l10n.show_reposts_from_user(user.displayHandle)),
+                        onPressed: () => store.unmute(user),
+                      ),
+                    ),
+                ],
+        );
+      },
+    );
+  });
+}
+
 /// Opens a lightweight bottom sheet with instant toggles for both local feed display filters.
-void showFeedFiltersSheet(BuildContext context, FeedFilterStore store) {
+void showFeedFiltersSheet(BuildContext context, FeedFilterStore store, {MutedRepostsStore? mutedStore}) {
+  final effectiveMutedStore = mutedStore ?? context.read<MutedRepostsStore?>();
   showListSheet<void>(context, (sheetContext) {
     final l10n = L10n.of(sheetContext);
     return ScopedBuilder<FeedFilterStore, FeedFilterOptions>(
@@ -234,6 +320,10 @@ void showFeedFiltersSheet(BuildContext context, FeedFilterStore store) {
             ),
           ),
           FeedFilterSwitches(store: store),
+          if (effectiveMutedStore != null) ...[
+            const Divider(height: 16),
+            MutedRepostUsersTile(store: effectiveMutedStore),
+          ],
         ],
       ),
     );

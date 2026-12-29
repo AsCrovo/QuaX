@@ -29,6 +29,8 @@ class _ForYouTweetsState extends State<ForYouTweets> with AutomaticKeepAliveClie
   late final StreamSubscription<void> _accountsChanges;
   FeedFilterStore? _filterStore;
   Disposer? _stopObservingFilters;
+  MutedRepostsStore? _mutedRepostsStore;
+  Disposer? _stopObservingMutedReposts;
 
   @override
   bool get wantKeepAlive => true;
@@ -51,11 +53,21 @@ class _ForYouTweetsState extends State<ForYouTweets> with AutomaticKeepAliveClie
         _stopObservingFilters = store.observer(onState: widget.feed.setFilters);
       }
     }
+    final muted = context.read<MutedRepostsStore?>();
+    if (!identical(muted, _mutedRepostsStore)) {
+      _stopObservingMutedReposts?.call();
+      _mutedRepostsStore = muted;
+      if (muted != null) {
+        widget.feed.setMutedReposts(muted.state);
+        _stopObservingMutedReposts = muted.observer(onState: widget.feed.setMutedReposts);
+      }
+    }
   }
 
   @override
   void dispose() {
     _stopObservingFilters?.call();
+    _stopObservingMutedReposts?.call();
     _accountsChanges.cancel();
     super.dispose();
   }

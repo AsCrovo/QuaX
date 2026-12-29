@@ -1,7 +1,9 @@
 import 'package:extended_image/extended_image.dart';
 import 'package:extended_nested_scroll_view/extended_nested_scroll_view.dart';
+import 'package:flutter_triple/flutter_triple.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:quax/profile/_profile_metadata.dart';
+import 'package:quax/tweet/media_filter.dart';
 import 'package:quax/tweet/tweet_context_scope.dart';
 import 'package:quax/ui/share_link_button.dart';
 import 'package:quax/ui/pills.dart';
@@ -237,6 +239,36 @@ class _ProfileScreenBodyState extends State<ProfileScreenBody> with TickerProvid
 
   Widget _media(MediaKind kind) => _postsOrProtected(ProfileMediaGrid(user: widget.profile.user, kind: kind));
 
+  Widget _repostsMuteChip(BuildContext context, UserWithExtra user) {
+    final mutedStore = context.read<MutedRepostsStore?>();
+    final target = MutedRepostUser.fromUser(idStr: user.idStr, screenName: user.screenName, name: user.name);
+    if (mutedStore == null || target == null) return const SizedBox.shrink();
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: ScopedBuilder<MutedRepostsStore, MutedReposts>(
+        store: mutedStore,
+        onState: (context, muted) {
+          final isMuted = muted.containsUser(idStr: target.idStr, screenName: target.screenName);
+          final l10n = L10n.of(context);
+          final colors = Theme.of(context).colorScheme;
+          return FilterChip(
+            avatar: Icon(
+              Icons.repeat,
+              size: 16,
+              color: isMuted ? colors.onPrimaryContainer : colors.onSurfaceVariant,
+            ),
+            label: Text(isMuted ? l10n.user_reposts_hidden : l10n.hide_user_reposts),
+            selected: isMuted,
+            showCheckmark: false,
+            visualDensity: VisualDensity.compact,
+            onSelected: (_) => mutedStore.toggle(target),
+          );
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     // TODO: This shouldn't happen before the profile is loaded
@@ -364,6 +396,7 @@ class _ProfileScreenBodyState extends State<ProfileScreenBody> with TickerProvid
                                                       children: displayRichText(descParts, linkStyle(context))
                                                   ))),
                                       ProfileMetadata(user),
+                                      _repostsMuteChip(context, user),
                                     ],
                                   )),
                                 ),

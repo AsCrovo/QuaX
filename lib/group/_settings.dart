@@ -22,12 +22,13 @@ Widget _sectionLabel(BuildContext context, String label) => Container(
 
 void showFeedSettings(BuildContext context, GroupModel model) {
   final filters = context.read<FeedFilterStore?>();
+  final mutedReposts = context.read<MutedRepostsStore?>();
   showListSheet<void>(context, (context) {
     final l10n = L10n.of(context);
     return ListSheet(
       title: l10n.filters,
       children: [
-        if (filters != null) ...[
+        if (filters != null || mutedReposts != null) ...[
           _sectionLabel(context, l10n.feed_display_filters),
           Container(
             alignment: AlignmentDirectional.centerStart,
@@ -37,7 +38,8 @@ void showFeedSettings(BuildContext context, GroupModel model) {
               style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
             ),
           ),
-          FeedFilterSwitches(store: filters),
+          if (filters != null) FeedFilterSwitches(store: filters),
+          if (mutedReposts != null) MutedRepostUsersTile(store: mutedReposts),
           const Divider(height: 24),
         ],
         _sectionLabel(context, l10n.feed_fetch_options),
