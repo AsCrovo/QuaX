@@ -547,6 +547,12 @@
   "@keep_feed_position": {},
   "keep_feed_position_description": "Feeds reopen on the post you left them at.",
   "@keep_feed_position_description": {},
+  "keep_scroll_on_refresh": "Keep reading position on refresh",
+  "@keep_scroll_on_refresh": {
+    "description": "Preference toggle to keep the current scroll position when refreshing a feed"
+  },
+  "keep_scroll_on_refresh_description": "New posts appear above without jumping to the top. Turn off to scroll to the latest posts on refresh.",
+  "@keep_scroll_on_refresh_description": {},
   "kind_accounts": "Accounts",
   "@kind_accounts": {
     "description": "Filter chip: show only the followed accounts"
@@ -722,6 +728,15 @@
   "@new_badge": {},
   "new_group": "New group",
   "@new_group": {},
+  "new_posts_above": "{count, plural, one{1 new post above} other{{count} new posts above}}",
+  "@new_posts_above": {
+    "description": "Floating pill shown after a position-preserving refresh inserts new posts above the viewport",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "next": "Next",
   "@next": {},
   "no": "No",
@@ -912,6 +927,10 @@
   },
   "refresh": "Refresh",
   "@refresh": {},
+  "refresh_jumped_to_latest": "Jumped to latest posts",
+  "@refresh_jumped_to_latest": {
+    "description": "Shown when a refreshed page has no overlap with the previous list and resets to the newest posts"
+  },
   "release_notes_version": "Version {version}",
   "@release_notes_version": {
     "description": "Heading of the changes of one version in the release notes"

@@ -21,6 +21,7 @@ import 'package:quax/release_notes/release_notes.dart';
 import 'package:quax/release_notes/release_notes_card.dart';
 import 'package:quax/release_notes/release_notes_model.dart';
 import 'package:quax/tweet/conversation.dart';
+import 'package:quax/tweet/new_posts_pill.dart';
 import 'package:quax/tweet/tweet_skeleton.dart';
 import 'package:quax/ui/errors.dart';
 
@@ -408,9 +409,15 @@ void main() {
     expect(find.byType(UnrelatedTweetsWarning), findsNothing, reason: 'The user turned the warning off');
   });
 
-  testWidgets('F38 Should end on the newest post at the top, when the list opened lower', (tester) async {
+  testWidgets('F38 Should end on the newest post at the top, when keep scroll on refresh is disabled', (tester) async {
     final button = FeedRefreshController();
-    await _show(tester, _Cache(_cached(_posts)), refreshButton: button, initialTopItem: _posts[5].id);
+    await _show(
+      tester,
+      _Cache(_cached(_posts)),
+      refreshButton: button,
+      initialTopItem: _posts[5].id,
+      prefs: {optionKeepScrollOnRefresh: false},
+    );
     final newest = find.byWidgetPredicate((w) => w is TweetConversation && w.id == _posts.first.id);
     expect(
       tester.getTopLeft(find.byWidgetPredicate((w) => w is TweetConversation && w.id == _posts[5].id)).dy,
@@ -424,8 +431,45 @@ void main() {
     expect(
       tester.getTopLeft(newest).dy,
       tester.getTopLeft(find.byType(CustomScrollView)).dy + 4,
-      reason: 'The rebuilt list shows its newest post at the top',
+      reason: 'With keep scroll on refresh off, refreshing jumps back to the newest post',
     );
+  });
+
+  testWidgets('Should keep the reading post in place and show new posts pill on refresh by default', (tester) async {
+    final button = FeedRefreshController();
+    final initial = _posts.skip(2).toList();
+    final cache = _Cache(_cached(initial));
+    await _show(tester, cache, refreshButton: button, initialTopItem: initial[3].id);
+    final readingPost = find.byWidgetPredicate((w) => w is TweetConversation && w.id == initial[3].id);
+    final topBefore = tester.getTopLeft(readingPost).dy;
+    expect(
+      topBefore,
+      tester.getTopLeft(find.byType(CustomScrollView)).dy,
+      reason: 'The list opened on the reading post',
+    );
+
+    cache.pages = _cached(_posts);
+    unawaited(button.refresh());
+    await _settle(tester);
+
+    expect(
+      tester.getTopLeft(readingPost).dy,
+      topBefore,
+      reason: 'Keeping reading position on refresh should keep the current post stationary',
+    );
+    expect(find.byType(NewPostsPill), findsOneWidget, reason: 'A pill should report the new posts above');
+    expect(find.text('2 new posts above'), findsOneWidget, reason: 'Two newer posts were inserted above');
+
+    await tester.tap(find.byType(NewPostsPill));
+    await _settle(tester);
+
+    final newest = find.byWidgetPredicate((w) => w is TweetConversation && w.id == _posts.first.id);
+    expect(
+      tester.getTopLeft(newest).dy,
+      tester.getTopLeft(find.byType(CustomScrollView)).dy + 4,
+      reason: 'Tapping the pill should jump back to the newest post',
+    );
+    expect(find.byType(NewPostsPill), findsNothing, reason: 'The pill clears after jumping to the top');
   });
 
   testWidgets('F37 Should open at the top when the post kept is no longer listed', (tester) async {

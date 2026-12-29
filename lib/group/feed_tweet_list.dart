@@ -7,6 +7,7 @@ import 'package:pref/pref.dart';
 import 'package:provider/provider.dart';
 import 'package:quax/client/client.dart';
 import 'package:quax/constants.dart';
+import 'package:quax/generated/l10n.dart';
 import 'package:quax/group/feed_refresh_controller.dart';
 import 'package:quax/group/feed_scroll_controller.dart';
 import 'package:quax/group/feed_chunk.dart';
@@ -20,6 +21,8 @@ import 'package:quax/release_notes/release_notes_model.dart';
 import 'package:quax/tweet/conversation.dart';
 import 'package:quax/tweet/media_filter.dart';
 import 'package:quax/tweet/media_filter_widgets.dart';
+import 'package:quax/tweet/new_posts_pill.dart';
+import 'package:quax/tweet/refresh_scroll_anchor.dart';
 import 'package:quax/tweet/top_item.dart';
 import 'package:quax/tweet/tweet_card_style.dart';
 import 'package:quax/tweet/tweet_skeleton.dart';
@@ -67,6 +70,7 @@ class _FeedTweetListState extends State<FeedTweetList> {
 
   /// Index of the post laid out first, the newer ones above it built only once scrolled to.
   int _anchor = 0;
+  int _newPostsAbove = 0;
   bool _anchorPlaced = false;
   FeedFilterOptions? _lastFilters;
   MutedReposts? _lastMutedReposts;
@@ -101,7 +105,7 @@ class _FeedTweetListState extends State<FeedTweetList> {
 
   /// A list opened on the post kept that never went back to the top jumps there. Tells whether it scrolled the list.
   Future<bool> _scrollListToTop() async {
-    if (_anchor == 0) return false;
+    if (_anchor == 0 && _newPostsAbove == 0) return false;
     await _jumpToTop();
     return true;
   }
@@ -111,13 +115,40 @@ class _FeedTweetListState extends State<FeedTweetList> {
     return inner != null && inner.hasClients ? inner : null;
   }
 
+  bool _wasAtTop() {
+    final inner = _inner;
+    return _anchor == 0 && (inner == null || inner.position.pixels <= 1);
+  }
+
+  ScrollAnchorSnapshot? _captureAnchorSnapshot() {
+    final posts = widget.model.state.visiblePosts;
+    if (posts.isEmpty) return null;
+    final viewport = _viewportKey.currentContext?.findRenderObject();
+    if (viewport is RenderBox && viewport.attached) {
+      final covering = topCoveringItem(
+        viewport: viewport,
+        anchor: _anchor,
+        above: _aboveKey.currentContext?.findRenderObject(),
+        below: _belowKey.currentContext?.findRenderObject(),
+      );
+      if (covering != null && covering.index >= 0 && covering.index < posts.length) {
+        return ScrollAnchorSnapshot.fromPosts(posts, index: covering.index, pixelOffset: covering.pixelOffset);
+      }
+    }
+    return ScrollAnchorSnapshot.fromPosts(posts, index: _anchor < posts.length ? _anchor : 0);
+  }
+
   /// Lays the list out from its newest post again, without moving it.
   void _layOutFromTop() {
     final edge = _topEdgeKey.currentContext?.findRenderObject();
     final inner = _inner;
     if (_anchor == 0 || edge is! RenderSliver || inner == null) return;
     final pixels = inner.position.pixels;
-    _moveAnchor(0);
+    setState(() {
+      _anchor = 0;
+      _newPostsAbove = 0;
+      _centerKey = UniqueKey();
+    });
     // Set without a scroll, which would move the floating bar of the feed's NestedScrollView
     inner.position.correctPixels(pixels + edge.constraints.precedingScrollExtent);
   }
@@ -125,10 +156,15 @@ class _FeedTweetListState extends State<FeedTweetList> {
   /// Lays the list out from its newest post again once scrolled to its top, so that scrolling back up animates.
   void _layOutFromTopOnceThere(ScrollMetrics metrics) {
     final edge = _topEdgeKey.currentContext?.findRenderObject();
-    if (edge is RenderSliver && metrics.pixels <= -edge.constraints.precedingScrollExtent) _layOutFromTop();
+    if (edge is RenderSliver && metrics.pixels <= -edge.constraints.precedingScrollExtent) {
+      _layOutFromTop();
+    } else if (_anchor == 0 && _newPostsAbove > 0 && metrics.pixels <= 1) {
+      setState(() => _newPostsAbove = 0);
+    }
   }
 
   Future<void> _jumpToTop() async {
+    if (_newPostsAbove > 0) setState(() => _newPostsAbove = 0);
     if (_anchor != 0) {
       _moveAnchor(0);
       // The top of the list moves with the anchor
@@ -147,14 +183,57 @@ class _FeedTweetListState extends State<FeedTweetList> {
     releaseNotes?.hide();
   }
 
-  /// Refreshes the part of the feed that needs it most, then shows the newest post at the top, or the error above it.
+  /// Refreshes the part of the feed that needs it most, preserving the reading position when enabled and scrolled down.
   Future<void> _pull() async {
+    final keepScroll = readKeepScrollOnRefresh(PrefService.of(context, listen: false));
+    final shouldPreserve = keepScroll && !_wasAtTop();
+    final snapshot = shouldPreserve ? _captureAnchorSnapshot() : null;
     final answered = await context.read<BackgroundRefreshModel?>()?.refreshFeed(widget.model.feed.hashes) ?? true;
     if (!mounted) return;
     await _rebuildFromCache();
     if (!mounted) return;
+    if (shouldPreserve) {
+      _applyPreservedAnchor(snapshot, keepScroll: keepScroll);
+      if (!answered) _showRefreshFailedHint();
+      return;
+    }
+    if (_newPostsAbove > 0) setState(() => _newPostsAbove = 0);
     await _jumpToTop();
     if (!answered) await _showErrorCards();
+  }
+
+  void _applyPreservedAnchor(ScrollAnchorSnapshot? snapshot, {required bool keepScroll}) {
+    final posts = widget.model.state.visiblePosts;
+    if (posts.isEmpty) {
+      setState(() {
+        _anchor = 0;
+        _newPostsAbove = 0;
+        _centerKey = UniqueKey();
+      });
+      return;
+    }
+    final resolved = resolveRefreshAnchor(
+      posts: posts,
+      snapshot: snapshot,
+      keepScrollOnRefresh: keepScroll,
+    );
+    final inner = _inner;
+    setState(() {
+      _anchor = resolved.index;
+      _centerKey = UniqueKey();
+      if (resolved.newItemsAbove > 0) {
+        _newPostsAbove += resolved.newItemsAbove;
+      }
+    });
+    if (inner != null && inner.hasClients) {
+      inner.position.correctPixels(resolved.pixelOffset);
+    }
+  }
+
+  void _showRefreshFailedHint() {
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(content: Text(L10n.of(context).unable_to_load_the_tweets_for_the_feed)),
+    );
   }
 
   Future<void> _showErrorCards() async {
@@ -206,6 +285,7 @@ class _FeedTweetListState extends State<FeedTweetList> {
         (_lastMutedReposts != null && _lastMutedReposts != view.mutedReposts);
     if (filtersChanged) {
       _anchor = 0;
+      _newPostsAbove = 0;
       _centerKey = UniqueKey();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _scrollController != null && _scrollController!.hasClients) {
@@ -216,10 +296,20 @@ class _FeedTweetListState extends State<FeedTweetList> {
     _lastFilters = view.filters;
     _lastMutedReposts = view.mutedReposts;
     _placeAnchorOnce(view.visiblePosts);
-    return RefreshIndicator(
-      key: _refreshKey,
-      onRefresh: _pull,
-      child: NotificationListener<ScrollEndNotification>(onNotification: _onScrollEnd, child: _scrollView(view)),
+    return Stack(
+      children: [
+        RefreshIndicator(
+          key: _refreshKey,
+          onRefresh: _pull,
+          child: NotificationListener<ScrollEndNotification>(onNotification: _onScrollEnd, child: _scrollView(view)),
+        ),
+        if (_newPostsAbove > 0)
+          NewPostsPill(
+            count: _newPostsAbove,
+            onTap: _jumpToTop,
+            onDismiss: () => setState(() => _newPostsAbove = 0),
+          ),
+      ],
     );
   }
 

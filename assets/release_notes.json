@@ -1,5 +1,14 @@
 [
   {
+    "version": "5.0.3",
+    "notes": [
+      "Added Keep reading position on refresh option (enabled by default; disable to restore jumping to the latest posts on refresh) in Settings > Posts next to Keep the feed position and in the feed filter sheet",
+      "Groups and Following now preserve the exact visible reading post and pixel offset across pull-to-refresh and app-bar refresh using CustomScrollView center re-anchoring, with chronological nearest-neighbor fallback under active display filters",
+      "For you, Lists, Communities, and Profile timelines now deduplicate and prepend-merge overlapping refreshed pages while preserving reading position, safely falling back to the latest posts with a notice when disjoint",
+      "Added a compact floating capsule pill showing how many new posts arrived above after a position-preserving refresh, tappable to jump straight back to the top"
+    ]
+  },
+  {
     "version": "5.0.2",
     "notes": [
       "Added Hide reposts instant client-side filter (hides pure reposts while keeping original posts and quotes) across Groups, Following, For you, Lists, Communities, and Saved",

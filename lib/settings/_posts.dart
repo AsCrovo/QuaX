@@ -3,6 +3,7 @@ import 'package:quax/constants.dart';
 import 'package:quax/generated/l10n.dart';
 import 'package:pref/pref.dart';
 import 'package:quax/settings/_tweet_actions.dart';
+import 'package:quax/tweet/new_posts_pill.dart';
 import 'package:quax/tweet/tweet_actions.dart';
 import 'package:quax/ui/labeled_pref.dart';
 
@@ -67,6 +68,9 @@ class SettingsPostsFragment extends StatelessWidget {
               subtitle: Text(L10n.of(context).keep_feed_position_description),
               pref: optionKeepFeedOffset,
             ),
+          ),
+          const LabeledPref(
+            child: KeepScrollOnRefreshSwitch(),
           ),
         ]),
       ),

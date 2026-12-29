@@ -6,6 +6,7 @@ import 'package:quax/generated/l10n.dart';
 import 'package:quax/group/group_model.dart';
 import 'package:quax/tweet/media_filter.dart';
 import 'package:quax/tweet/media_filter_widgets.dart';
+import 'package:quax/tweet/new_posts_pill.dart';
 import 'package:quax/ui/list_sheet.dart';
 
 Widget _sectionLabel(BuildContext context, String label) => Container(
@@ -40,6 +41,7 @@ void showFeedSettings(BuildContext context, GroupModel model) {
           ),
           if (filters != null) FeedFilterSwitches(store: filters),
           if (mutedReposts != null) MutedRepostUsersTile(store: mutedReposts),
+          const KeepScrollOnRefreshSwitch(secondary: Icon(Icons.vertical_align_center)),
           const Divider(height: 24),
         ],
         _sectionLabel(context, l10n.feed_fetch_options),

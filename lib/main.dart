@@ -260,6 +260,7 @@ Future<void> main() async {
     optionDiscordPopupDismissed: false,
     optionDisableWarningsForUnrelatedPostsInFeed: false,
     optionKeepFeedOffset: false,
+    optionKeepScrollOnRefresh: true,
     alwaysShowFullTweetContents: false,
     ...subscriptionPrefDefaults,
     optionThemeMode: 'system',

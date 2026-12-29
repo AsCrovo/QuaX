@@ -13,7 +13,7 @@
 - **Android `applicationId`**：`com.ascrovo.quax`（[`android/app/build.gradle`](android/app/build.gradle)）
   - **禁止改动** `namespace 'com.teskann.quax'` 与 `android/app/src/main/kotlin/com/teskann/quax/` 包名（减少与 upstream 合并冲突）。
   - 桌面显示名：`QuaX Mod`（[`android/app/src/main/res/values/string.xml`](android/app/src/main/res/values/string.xml)）。
-- **版本规则**：[`pubspec.yaml`](pubspec.yaml) `versionName+buildNumber`（如 `5.0.2+40000303`），Release tag 使用 **`quax-mod-v<versionName>`** 避免与上游 `v*` tag 冲突。
+- **版本规则**：[`pubspec.yaml`](pubspec.yaml) `versionName+buildNumber`（如 `5.0.3+40000304`），Release tag 使用 **`quax-mod-v<versionName>`** 避免与上游 `v*` tag 冲突。
 - **固定签名**：
   - 本地备份：`C:\Users\As\.android\quax-release.keystore`（**严禁提交进任何 Git 仓库**）。
   - GitHub Actions Secrets：`SIGNING_KEY_B64`、`KEY_STORE_PASSWORD`、`KEY_PASSWORD`、`KEY_ALIAS`。
@@ -31,7 +31,9 @@
 | 推文卡片菜单 | `lib/tweet/tweet.dart` | 纯转帖在更多菜单中提供一键「隐藏 @xxx 的转帖 / 恢复显示 @xxx 的转帖」（按外层转发者 `this.tweet.user` 识别） |
 | 分组数据模型 | `lib/group/shown_feed_model.dart` | `ShownFeedView.visiblePosts` 纯投影（`FeedFilterOptions`）与有界 `loadMore()` |
 | 分组列表 UI | `lib/group/feed_tweet_list.dart` | 切换任意过滤项时重置滚动锚点，区分暂停上限与真到底并展示对应文案 |
-| 通用分页列表 | `lib/tweet/paginated_tweet_list.dart` | `TweetFeedController` 保留 `_rawItems`，支持瞬时切换 `filters` 与 `resumeFilteredLoad()` |
+| 通用分页列表 | `lib/tweet/paginated_tweet_list.dart` | `TweetFeedController` 保留 `_rawItems`，支持瞬时切换 `filters` 与 `resumeFilteredLoad()`，以及刷新保位前置合并去重 |
+| 刷新保位核心 | `lib/tweet/refresh_scroll_anchor.dart` | `readKeepScrollOnRefresh`（默认 `true`）、`ScrollAnchorSnapshot`、`resolveRefreshAnchor`、`prependMergeChains` 纯函数 |
+| 新帖胶囊与开关 | `lib/tweet/new_posts_pill.dart` | `KeepScrollOnRefreshSwitch`（设置页与分组菜单共用）与 `NewPostsPill`（顶部轻量「上方新增 N 条推文」胶囊） |
 | 首页 Feed | `lib/home/_feed.dart` / `lib/home/_for_you.dart` | 分组与 For You 使用独立 `onlyMediaKey`；For You 传 `compactFilters: false` |
 | 列表 / 社群 | `lib/lists/x_list_screen.dart` / `lib/community/community_screen.dart` | `BannerAppBar.actions` 并排挂载 `OnlyMediaToggleButton` + `HideRepostsToggleButton` |
 | 书签 / 喜欢 | `lib/home/_saved.dart` | 芯片栏并排挂载「仅含图片」与「隐藏转帖」`FilterChip` 本地过滤 |
@@ -48,10 +50,11 @@
   - 单用户屏蔽转帖：全页面隐藏该用户作为外层转发者的纯转帖；
   - 任意组合叠加：按 AND 判定（任意一条不通过即过滤）。
 - **线程粒度**：按 `TweetChain` 判定（`chain.tweets.any(matches)`）。
-- **持久化**：使用 `PrefService` 三个独立 JSON 字符串键（免 DB 迁移，兼容旧配置，互不覆盖）：
+- **持久化**：使用 `PrefService` 独立键（免 DB 迁移，兼容旧配置，互不覆盖）：
   - `optionOnlyMediaFeeds = 'feeds.only_media'`
   - `optionHideRepostsFeeds = 'feeds.hide_reposts'`
   - `optionMutedRepostUsers = 'feeds.muted_repost_users'`
+  - `optionKeepScrollOnRefresh = 'feeds.keep_scroll_on_refresh'`（布尔，默认 `true`；关闭后恢复原生刷新跳顶）
   - Key 规则：分组 `groupId`（主 Feed 为 `'-1'`）、For You `'for_you'`、X 列表 `'list:<id>'`、社群 `'community:<id>'`、书签/喜欢 `'saved'`。
 - **防空页护栏**：
   - 单次触发最多自动补拉 `maxAutoPagesPerLoad = 5` 页（遵守 `RequestRegulator` 防限流/封号）。
