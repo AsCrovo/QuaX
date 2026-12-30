@@ -482,7 +482,13 @@ void main() {
         settle: false,
       );
 
-      expect(find.byType(DaySeparatorHeader), findsOneWidget, reason: 'Shows inline day separator between Dec 30 and Dec 28');
+      // Initial load pulls the cached page (d27) into the 2-item viewport, giving d30 -> d28 -> d27 (2 day dividers).
+      expect(
+        find.byType(DaySeparatorHeader),
+        findsNWidgets(2),
+        reason: 'Shows inline day separators between Dec 30, Dec 28, and Dec 27',
+      );
+      final requestsBeforeDateFilter = cache.nextPageRequests;
 
       // Select an empty day between Dec 30 and Dec 28.
       dateStore.selectDay(DateTime(2026, 12, 29));
@@ -492,7 +498,11 @@ void main() {
 
       expect(find.byType(ActiveDateFilterBar), findsOneWidget, reason: 'Displays active date bar');
       expect(find.byType(EmptyDateNotice), findsOneWidget, reason: 'Displays empty-day card instead of blank list');
-      expect(cache.nextPageRequests, 0, reason: 'Must NOT auto-fetch older pages when a day has no loaded posts');
+      expect(
+        cache.nextPageRequests,
+        requestsBeforeDateFilter,
+        reason: 'Must NOT auto-fetch older pages when a day has no loaded posts',
+      );
     });
   });
 }
