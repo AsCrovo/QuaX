@@ -195,6 +195,14 @@ class BackgroundRefreshModel extends Store<BackgroundRefreshState> {
     return hash != null && await _awaitForUser(hash, () => _searches[hash] ?? _searchForUser(hash));
   }
 
+  /// Reports `(total, remaining)` for [hashes], where `remaining` counts chunks not attempted within [lateAfter].
+  ({int total, int remaining}) chunkRefreshProgress(Set<String> hashes) {
+    final now = _now();
+    final matched = _chunks.where((chunk) => hashes.contains(chunk.hash)).toList();
+    final remaining = matched.where((chunk) => isLate(_times[chunk.hash], now)).length;
+    return (total: matched.length, remaining: remaining);
+  }
+
   /// Waits for the chunks to be read, again if the feeds changed meanwhile.
   Future<void> _latestReload() async {
     for (Future<void>? awaited; awaited != _reloading;) {

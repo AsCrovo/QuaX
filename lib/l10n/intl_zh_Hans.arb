@@ -774,6 +774,8 @@
   "@rate_limited_until_title": {},
   "refresh": "刷新",
   "@refresh": {},
+  "refresh_chunks_progress": "已刷新 {done}/{total} 个分片（还有 {remaining} 个待更新，可再刷一次或等待后台同步）",
+  "@refresh_chunks_progress": {},
   "refresh_jumped_to_latest": "已切换为最新内容",
   "@refresh_jumped_to_latest": {},
   "release_notes_version": "版本 {version}",

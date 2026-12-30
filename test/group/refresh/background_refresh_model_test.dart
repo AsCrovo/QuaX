@@ -1509,4 +1509,43 @@ void main() {
       expect(loop.x.sent, hasLength(1), reason: 'F9: the search of the chunk is still on its way');
     });
   });
+
+  test('Should report chunkRefreshProgress accurately across consecutive pulls of a multi-chunk feed', () {
+    fakeAsync((async) {
+      final loop = _startLoop(
+        async,
+        refreshOnOpen: true,
+        state: AppLifecycleState.paused,
+        feeds: {
+          followingFeedId: [_a, _b],
+        },
+        answer: (_, _) => xResponse(200, body: _posts),
+      );
+      final hashes = {_a.hash, _b.hash};
+
+      expect(
+        loop.model.chunkRefreshProgress(hashes),
+        (total: 2, remaining: 2),
+        reason: 'Both chunks start stale before the first pull',
+      );
+
+      unawaited(loop.model.refreshFeed(hashes));
+      async.flushMicrotasks();
+      expect(loop.askedChunks, [_a.hash], reason: 'First pull refreshes only one chunk per pacing rule');
+      expect(
+        loop.model.chunkRefreshProgress(hashes),
+        (total: 2, remaining: 1),
+        reason: 'One chunk remains stale after the first pull',
+      );
+
+      unawaited(loop.model.refreshFeed(hashes));
+      async.flushMicrotasks();
+      expect(loop.askedChunks, [_a.hash, _b.hash], reason: 'Second pull refreshes the older remaining chunk');
+      expect(
+        loop.model.chunkRefreshProgress(hashes),
+        (total: 2, remaining: 0),
+        reason: 'All chunks are fresh once both have been pulled',
+      );
+    });
+  });
 }

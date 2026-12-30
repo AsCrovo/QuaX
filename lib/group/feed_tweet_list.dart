@@ -84,6 +84,7 @@ class _FeedTweetListState extends State<FeedTweetList> {
   final NewPostsTracker _newPostsTracker = NewPostsTracker();
   bool _visibilityCheckScheduled = false;
   bool _anchorPlaced = false;
+  bool _showingProgressSnackBar = false;
   FeedFilterOptions? _lastFilters;
   MutedReposts? _lastMutedReposts;
   DateTime? _lastSelectedDate;
@@ -268,10 +269,13 @@ class _FeedTweetListState extends State<FeedTweetList> {
     final keepScroll = readKeepScrollOnRefresh(PrefService.of(context, listen: false));
     final shouldPreserve = keepScroll && widget.model.state.selectedDate == null && !_wasAtTop();
     final snapshot = shouldPreserve ? _captureAnchorSnapshot() : null;
-    final answered = await context.read<BackgroundRefreshModel?>()?.refreshFeed(widget.model.feed.hashes) ?? true;
+    final refreshModel = context.read<BackgroundRefreshModel?>();
+    final hashes = widget.model.feed.hashes;
+    final answered = await refreshModel?.refreshFeed(hashes) ?? true;
     if (!mounted) return;
     final rebuilt = await _rebuildFromCache(preservePosition: shouldPreserve);
     if (!mounted) return;
+    final progress = refreshModel?.chunkRefreshProgress(hashes);
     if (shouldPreserve) {
       if (rebuilt.fellBackToLatest) {
         if (_newPostsTracker.count > 0) setState(_newPostsTracker.clear);
@@ -280,13 +284,39 @@ class _FeedTweetListState extends State<FeedTweetList> {
         _showFallbackHint();
       } else {
         _applyPreservedAnchor(snapshot, keepScroll: keepScroll);
+        if (answered) _maybeShowRefreshProgressHint(progress);
       }
       if (!answered) _showRefreshFailedHint();
       return;
     }
     if (_newPostsTracker.count > 0) setState(_newPostsTracker.clear);
     await _jumpToTop();
-    if (!answered) await _showErrorCards();
+    if (!answered) {
+      await _showErrorCards();
+    } else if (mounted) {
+      _maybeShowRefreshProgressHint(progress);
+    }
+  }
+
+  void _maybeShowRefreshProgressHint(({int total, int remaining})? progress) {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (progress == null || progress.total <= 1 || progress.remaining <= 0) {
+      if (_showingProgressSnackBar) {
+        _showingProgressSnackBar = false;
+        messenger?.hideCurrentSnackBar();
+      }
+      return;
+    }
+    final done = progress.total - progress.remaining;
+    _showingProgressSnackBar = true;
+    messenger?.hideCurrentSnackBar();
+    messenger?.showSnackBar(
+      SnackBar(
+        content: Text(
+          L10n.of(context).refresh_chunks_progress(done, progress.total, progress.remaining),
+        ),
+      ),
+    );
   }
 
   void _showFallbackHint() {

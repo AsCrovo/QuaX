@@ -4,7 +4,8 @@
     "notes": [
       "Fixed refresh jumping back to the latest posts with Keep reading position on refresh enabled in Groups and Following when reading past the 100-post cache trim cap or when a refreshed chunk moved the multi-chunk frontier forward",
       "Added a clear Jumped to latest posts notice when a group/following refresh has zero overlap with the currently shown timeline instead of silently jumping",
-      "Fixed PaginatedTweetList (For you, Lists, Communities, Profile Tweets/Replies) using PagedSliverList.separated child indices during refresh anchor capture, which caused 2x index jumps or jumping back to index 0 past halfway down the list"
+      "Fixed PaginatedTweetList (For you, Lists, Communities, Profile Tweets/Replies) using PagedSliverList.separated child indices during refresh anchor capture, which caused 2x index jumps or jumping back to index 0 past halfway down the list",
+      "Added multi-chunk refresh progress feedback (e.g. 1/3 feed parts refreshed) when pulling a feed split across multiple X Search chunks, clarifying why a follow-up pull fetches the remaining older chunks without violating anti-suspension pacing"
     ]
   },
   {

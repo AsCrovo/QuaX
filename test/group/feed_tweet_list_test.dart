@@ -80,8 +80,9 @@ BackgroundRefreshModel _refresh(BackgroundRefreshState state) => BackgroundRefre
 /// The refresh of the app, whose pulls [pull] answers.
 class _PulledRefresh extends BackgroundRefreshModel {
   final Future<bool> Function(Set<String> hashes) pull;
+  final ({int total, int remaining}) Function(Set<String> hashes)? progress;
 
-  _PulledRefresh(this.pull)
+  _PulledRefresh(this.pull, {this.progress})
     : super(
         cache: RecordingFeedCache(),
         fetch: ScriptedX().fetch,
@@ -95,6 +96,10 @@ class _PulledRefresh extends BackgroundRefreshModel {
 
   @override
   Future<bool> refreshFeed(Set<String> hashes) => pull(hashes);
+
+  @override
+  ({int total, int remaining}) chunkRefreshProgress(Set<String> hashes) =>
+      progress?.call(hashes) ?? super.chunkRefreshProgress(hashes);
 }
 
 Future<ShownFeedModel> _show(
@@ -766,6 +771,79 @@ void main() {
         find.text('Jumped to latest posts'),
         findsOneWidget,
         reason: 'Falling back to latest on a gap must show a clear user-visible SnackBar',
+      );
+    });
+
+    testWidgets('Should show multi-chunk progress hint and count only interleaved posts above the anchor', (
+      tester,
+    ) async {
+      final chunkA = SharedSearchFeedChunk([account('alice')], includeReplies: true, includeRetweets: true);
+      final chunkB = SharedSearchFeedChunk([account('bob')], includeReplies: true, includeRetweets: true);
+      final button = FeedRefreshController();
+      var pullCount = 0;
+      final refreshModel = _PulledRefresh(
+        (_) async {
+          pullCount++;
+          return true;
+        },
+        progress: (_) => (total: 2, remaining: pullCount == 1 ? 1 : 0),
+      );
+      final cache = _Cache({
+        chunkA.hash: [
+          CachedPage(
+            [
+              syntheticChain('a1', 1),
+              syntheticChain('a5', 5),
+              syntheticChain('anchor10', 10),
+              syntheticChain('a15', 15),
+            ],
+            'a-next',
+          ),
+        ],
+        chunkB.hash: [
+          CachedPage([syntheticChain('b20', 20)], 'b-next'),
+        ],
+      });
+      await _show(
+        tester,
+        cache,
+        chunks: [chunkA, chunkB],
+        refreshButton: button,
+        refreshModel: refreshModel,
+        initialTopItem: 'anchor10',
+      );
+      final topBefore = tester.getTopLeft(chainFinder('anchor10')).dy;
+
+      // Pull 1: chunk A refreshes (1/2 done, 1 remaining -> shows progress SnackBar).
+      unawaited(button.refresh());
+      await _settle(tester);
+      expect(
+        find.text('Refreshed 1/2 feed parts (1 remaining; pull again or wait for sync)'),
+        findsOneWidget,
+        reason: 'Multi-chunk pull should inform user that another older chunk still remains',
+      );
+
+      // Pull 2: chunk B returns one post interleaved ABOVE anchor (b3) and one BELOW anchor (b12).
+      cache.pages = {
+        chunkA.hash: cache.pages[chunkA.hash]!,
+        chunkB.hash: [
+          CachedPage([syntheticChain('b3', 3), syntheticChain('b12', 12), syntheticChain('b20', 20)], 'b-next'),
+        ],
+      };
+      unawaited(button.refresh());
+      await _settle(tester);
+
+      expect(
+        tester.getTopLeft(chainFinder('anchor10')).dy,
+        closeTo(topBefore, 2.0),
+        reason: 'Anchor must stay stationary when interleaved posts arrive above and below',
+      );
+      expect(chainFinder('b12'), findsOneWidget, reason: 'Interleaved post below anchor is rendered');
+      expect(find.text('1 new post above'), findsOneWidget, reason: 'Only b3 above anchor should be counted, not b12');
+      expect(
+        find.text('Refreshed 1/2 feed parts (1 remaining; pull again or wait for sync)'),
+        findsNothing,
+        reason: 'Progress hint clears once remaining chunks reach 0',
       );
     });
   });

@@ -1032,6 +1032,21 @@
   },
   "refresh": "Refresh",
   "@refresh": {},
+  "refresh_chunks_progress": "Refreshed {done}/{total} feed parts ({remaining} remaining; pull again or wait for sync)",
+  "@refresh_chunks_progress": {
+    "description": "Shown after pulling a multi-chunk feed when additional older chunks still remain to refresh",
+    "placeholders": {
+      "done": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      },
+      "remaining": {
+        "type": "int"
+      }
+    }
+  },
   "refresh_jumped_to_latest": "Jumped to latest posts",
   "@refresh_jumped_to_latest": {
     "description": "Shown when a refreshed page has no overlap with the previous list and resets to the newest posts"
