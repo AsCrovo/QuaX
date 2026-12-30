@@ -426,7 +426,7 @@ class ActiveDateFilterBar extends StatelessWidget {
               visualDensity: VisualDensity.compact,
               onPressed: disableNextDay ? null : onNextDay,
             ),
-            if (trailingExtra != null) trailingExtra!,
+            ?trailingExtra,
             if (onOpenRemote != null)
               IconButton(
                 icon: Icon(Icons.travel_explore, size: 20, color: colors.primary),
