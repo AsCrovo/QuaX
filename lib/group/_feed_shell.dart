@@ -10,6 +10,8 @@ import 'package:quax/group/feed_scroll_controller.dart';
 import 'package:quax/group/group_model.dart';
 import 'package:quax/group/shown_feed_model.dart';
 import 'package:quax/subscriptions/users_model.dart';
+import 'package:quax/tweet/date_filter.dart';
+import 'package:quax/tweet/date_filter_widgets.dart';
 import 'package:quax/tweet/media_filter.dart';
 import 'package:quax/tweet/media_filter_widgets.dart';
 import 'package:quax/ui/pills.dart';
@@ -40,6 +42,8 @@ class GroupFeedShell extends StatefulWidget {
 class _GroupFeedShellState extends State<GroupFeedShell> with AutomaticKeepAliveClientMixin<GroupFeedShell> {
   late final GroupModel _groupModel;
   late FeedFilterStore _filterStore;
+  final DateFilterStore _dateFilterStore = DateFilterStore();
+  final DateJumpController _dateJumpController = DateJumpController();
   final FeedRefreshController _feedRefreshController = FeedRefreshController();
   final ShownFeedHolder _shownFeed = ShownFeedHolder();
   // Cached refs captured in didChangeDependencies — accessing the InheritedWidget
@@ -103,6 +107,7 @@ class _GroupFeedShellState extends State<GroupFeedShell> with AutomaticKeepAlive
     _subscriptionsModel?.removeReloadListener(_callbackKey);
     _groupsModel?.removeReloadListener(_callbackKey);
     _filterStore.destroy();
+    _dateFilterStore.destroy();
     _shownFeed.dispose();
     super.dispose();
   }
@@ -118,6 +123,8 @@ class _GroupFeedShellState extends State<GroupFeedShell> with AutomaticKeepAlive
             Provider<FeedRefreshController>.value(value: _feedRefreshController),
             Provider<ShownFeedHolder>.value(value: _shownFeed),
             Provider<FeedFilterStore>.value(value: _filterStore),
+            Provider<DateFilterStore>.value(value: _dateFilterStore),
+            Provider<DateJumpController>.value(value: _dateJumpController),
             InheritedProvider<FeedScrollController>.value(value: widget.scrollController),
           ],
           child: StatusBarCover(
@@ -163,6 +170,17 @@ List<Widget> defaultGroupActions(
       else ...[
         const OnlyMediaToggleButton(),
         const HideRepostsToggleButton(),
+        Builder(
+          builder: (context) {
+            final dateStore = readOptionalProvider<DateFilterStore?>(context);
+            final jumpController = readOptionalProvider<DateJumpController?>(context);
+            if (dateStore == null || jumpController == null) return const SizedBox.shrink();
+            return DateFilterIconButton(
+              store: dateStore,
+              onPressed: jumpController.openSheet,
+            );
+          },
+        ),
       ],
     ],
     if (showMore)

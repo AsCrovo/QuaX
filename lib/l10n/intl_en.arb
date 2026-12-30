@@ -225,8 +225,97 @@
   "@data_exported_to_fileName": {},
   "data_imported_successfully": "Data imported successfully",
   "@data_imported_successfully": {},
+  "date_active_subtitle": "Viewing {date}",
+  "@date_active_subtitle": {
+    "placeholders": {
+      "date": {}
+    }
+  },
+  "date_back_to_all": "Show all days",
+  "@date_back_to_all": {},
+  "date_basis_published": "Post date",
+  "@date_basis_published": {},
+  "date_basis_saved": "Saved date",
+  "@date_basis_saved": {},
+  "date_browse": "Date browse",
+  "@date_browse": {},
+  "date_browse_online": "Browse day online",
+  "@date_browse_online": {},
+  "date_browse_online_description": "Query X search for any historical date without changing cached feeds",
+  "@date_browse_online_description": {},
+  "date_empty_loaded": "No loaded posts on {date}",
+  "@date_empty_loaded": {
+    "placeholders": {
+      "date": {}
+    }
+  },
+  "date_empty_online": "No matching posts found on {date}",
+  "@date_empty_online": {
+    "placeholders": {
+      "date": {}
+    }
+  },
+  "date_jump_and_filter": "Jump / view by day",
+  "@date_jump_and_filter": {},
+  "date_jumped_to_nearest": "No posts on {target}; jumped to nearest loaded day {matched}",
+  "@date_jumped_to_nearest": {
+    "placeholders": {
+      "target": {},
+      "matched": {}
+    }
+  },
+  "date_load_more_day": "Load more for this day",
+  "@date_load_more_day": {},
+  "date_load_more_hint": "Showing {count} matching posts; more pages may remain",
+  "@date_load_more_hint": {
+    "placeholders": {
+      "count": {}
+    }
+  },
+  "date_mode_filter": "Only this day",
+  "@date_mode_filter": {},
+  "date_mode_jump": "Jump to day",
+  "@date_mode_jump": {},
+  "date_next_day": "Next day",
+  "@date_next_day": {},
+  "date_no_queries": "No searchable sources available for online day browse",
+  "@date_no_queries": {},
+  "date_not_loaded_hint": "{date} is not in the loaded posts",
+  "@date_not_loaded_hint": {
+    "placeholders": {
+      "date": {}
+    }
+  },
+  "date_online_repost_hint": "X search may omit some older reposts or protected posts",
+  "@date_online_repost_hint": {},
+  "date_online_title": "Browse by day",
+  "@date_online_title": {},
+  "date_pick_calendar": "Pick date from calendar",
+  "@date_pick_calendar": {},
+  "date_previous_day": "Previous day",
+  "@date_previous_day": {},
+  "date_recent_loaded": "Loaded days",
+  "@date_recent_loaded": {},
+  "date_saved_basis": "Date basis",
+  "@date_saved_basis": {},
+  "date_skipped_communities": "{count} community feed(s) skipped (not searchable on X)",
+  "@date_skipped_communities": {
+    "placeholders": {
+      "count": {}
+    }
+  },
+  "date_stripped_search_filters": "{count} saved search(es) had existing date filters replaced",
+  "@date_stripped_search_filters": {
+    "placeholders": {
+      "count": {}
+    }
+  },
   "date_subscribed": "Date Subscribed",
   "@date_subscribed": {},
+  "date_today": "Today",
+  "@date_today": {},
+  "date_yesterday": "Yesterday",
+  "@date_yesterday": {},
   "days_short": "{count} d",
   "@days_short": {
     "placeholders": {

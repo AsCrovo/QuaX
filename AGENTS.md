@@ -34,6 +34,9 @@
 | 通用分页列表 | `lib/tweet/paginated_tweet_list.dart` | `TweetFeedController` 保留 `_rawItems`，支持瞬时切换 `filters` 与 `resumeFilteredLoad()`，以及刷新保位前置合并去重 |
 | 刷新保位核心 | `lib/tweet/refresh_scroll_anchor.dart` | `readKeepScrollOnRefresh`（默认 `true`）、`readNewPostsPillTimeoutSeconds`（默认 `5`，`0` 不自动消失）、`ScrollAnchorSnapshot`、`resolveRefreshAnchor`（返回 `unseenNewIds`）、`NewPostsTracker`（滑动严格只减不增）、`prependMergeChains` 纯函数 |
 | 新帖胶囊与开关 | `lib/tweet/new_posts_pill.dart` | `KeepScrollOnRefreshSwitch`、`NewPostsPillTimeoutPref`（设置页与分组菜单共用）与 `NewPostsPill`（`AnimationController` 驱动自动消失淡出 + 实时剩余数量） |
+| 按天核心逻辑 | `lib/tweet/date_filter.dart` | 本地日归类/索引/跳转匹配、`DateFilterStore` / `SavedDateBasisStore`（纯内存态，不持久化）、`DateJumpController`、UTC±1 单日搜索区间、476 字符重打包 `GroupDaySearchSource` / `ListDaySearchSource` / `ProfileDaySearchSource`、早停判断 |
+| 按天共享 UI | `lib/tweet/date_filter_widgets.dart` | `showDateJumpSheet`（跳转/仅看某天双模式 + 已加载日期芯片 + Saved 日期口径切换）、`ActiveDateFilterBar`、`EmptyDateNotice`、`DaySeparatorHeader`、`DateFilterIconButton`、`DateBrowseTile` |
+| 独立联网按天页 | `lib/tweet/day_browse_screen.dart` | `DayBrowseModel` / `DayBrowseScreen`（路由 `routeDayBrowse`）：纯内存态调用 `Twitter.searchTweets()` 串行有界分页，不污染 `FeedCache`，复用 `FeedFilterStore` 与 `MutedRepostsStore` |
 | 首页 Feed | `lib/home/_feed.dart` / `lib/home/_for_you.dart` | 分组与 For You 使用独立 `onlyMediaKey`；For You 传 `compactFilters: false` |
 | 列表 / 社群 | `lib/lists/x_list_screen.dart` / `lib/community/community_screen.dart` | `BannerAppBar.actions` 并排挂载 `OnlyMediaToggleButton` + `HideRepostsToggleButton` |
 | 书签 / 喜欢 | `lib/home/_saved.dart` | 芯片栏并排挂载「仅含图片」与「隐藏转帖」`FilterChip` 本地过滤 |
@@ -68,7 +71,7 @@
 - **状态管理**：新状态优先用 `flutter_triple` `Store<T>` + `ScopedBuilder`。
 - **无硬编码文本**：所有用户可见字符串必须写入 ARB 并通过 `intl_utils:generate` 重新生成 `lib/generated/`。
 - **无随意定时器**：遵循上游 `CLAUDE.md`，不要为掩盖问题加 `Timer` / `Future.delayed`。
-- **单测入口**：`test/tweet/media_filter_test.dart`（Should 风格 + 简短 `reason`）。
+- **单测入口**：`test/tweet/media_filter_test.dart`、`test/tweet/date_filter_test.dart`（Should 风格 + 简短 `reason`）。
 
 ## 6. 云端 CI 构建与发布流程
 

@@ -21,6 +21,7 @@ import 'package:quax/lists/x_list_screen.dart';
 import 'package:quax/space/space_screen.dart';
 import 'package:quax/tweet/tweet_actions.dart';
 import 'package:quax/tweet/media_filter.dart';
+import 'package:quax/tweet/day_browse_screen.dart';
 import 'package:quax/tweet/video_controller_pool.dart';
 import 'package:quax/tweet/video_player_budget.dart';
 import 'package:quax/group/feed_cache.dart';
@@ -526,6 +527,7 @@ class _FritterAppState extends State<FritterApp> {
               : const OnboardingWizard(),
           routeCommunity: (context) => const CommunityScreen(),
           routeList: (context) => const XListScreen(),
+          routeDayBrowse: (context) => const DayBrowseScreen(),
           routeSpace: (context) => const SpaceScreen(),
           routeGroup: (context) => const GroupScreen(),
           routeProfile: (context) => const ProfileScreen(),

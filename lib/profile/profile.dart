@@ -3,6 +3,9 @@ import 'package:extended_nested_scroll_view/extended_nested_scroll_view.dart';
 import 'package:flutter_triple/flutter_triple.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:quax/profile/_profile_metadata.dart';
+import 'package:quax/tweet/date_filter.dart';
+import 'package:quax/tweet/date_filter_widgets.dart';
+import 'package:quax/tweet/day_browse_screen.dart';
 import 'package:quax/tweet/media_filter.dart';
 import 'package:quax/tweet/tweet_context_scope.dart';
 import 'package:quax/ui/share_link_button.dart';
@@ -134,6 +137,8 @@ class _ProfileScreenBodyState extends State<ProfileScreenBody> with TickerProvid
   final GlobalKey<NestedScrollViewState> nestedScrollViewKey = GlobalKey();
 
   late TabController _tabController;
+  final DateFilterStore _dateStore = DateFilterStore();
+  final DateJumpController _dateJump = DateJumpController();
 
   bool _showBackToTopButton = false;
 
@@ -162,6 +167,7 @@ class _ProfileScreenBodyState extends State<ProfileScreenBody> with TickerProvid
   void dispose() {
     nestedScrollViewKey.currentState?.innerController.removeListener(_listen);
     _tabController.dispose();
+    _dateStore.destroy();
 
     super.dispose();
   }
@@ -239,32 +245,74 @@ class _ProfileScreenBodyState extends State<ProfileScreenBody> with TickerProvid
 
   Widget _media(MediaKind kind) => _postsOrProtected(ProfileMediaGrid(user: widget.profile.user, kind: kind));
 
-  Widget _repostsMuteChip(BuildContext context, UserWithExtra user) {
+  Widget _profileFilterChips(BuildContext context, UserWithExtra user) {
     final mutedStore = context.read<MutedRepostsStore?>();
     final target = MutedRepostUser.fromUser(idStr: user.idStr, screenName: user.screenName, name: user.name);
-    if (mutedStore == null || target == null) return const SizedBox.shrink();
+    final screenName = user.screenName;
+    final dateChip = ScopedBuilder<DateFilterStore, DateTime?>(
+      store: _dateStore,
+      onState: (context, selectedDay) {
+        final l10n = L10n.of(context);
+        final colors = Theme.of(context).colorScheme;
+        final isActive = selectedDay != null;
+        return FilterChip(
+          avatar: Icon(
+            isActive ? Icons.event : Icons.calendar_today_outlined,
+            size: 16,
+            color: isActive ? colors.onPrimaryContainer : colors.onSurfaceVariant,
+          ),
+          label: Text(isActive ? formatLocalDay(selectedDay) : l10n.date_browse),
+          selected: isActive,
+          showCheckmark: false,
+          visualDensity: VisualDensity.compact,
+          onSelected: (_) async {
+            final currentTab = profileTabs[_tabController.index].id;
+            if (currentTab == ProfileTabs.posts || currentTab == ProfileTabs.postsAndReplies) {
+              await _dateJump.openSheet();
+              return;
+            }
+            if (screenName == null || screenName.isEmpty) return;
+            final picked = await pickCalendarDate(context, initialDate: selectedDay);
+            if (picked == null || !context.mounted) return;
+            openDayBrowse(
+              context,
+              source: ProfileDaySearchSource(title: '@$screenName', screenName: screenName),
+              initialDay: picked,
+            );
+          },
+        );
+      },
+    );
 
     return Padding(
       padding: const EdgeInsets.only(top: 8),
-      child: ScopedBuilder<MutedRepostsStore, MutedReposts>(
-        store: mutedStore,
-        onState: (context, muted) {
-          final isMuted = muted.containsUser(idStr: target.idStr, screenName: target.screenName);
-          final l10n = L10n.of(context);
-          final colors = Theme.of(context).colorScheme;
-          return FilterChip(
-            avatar: Icon(
-              Icons.repeat,
-              size: 16,
-              color: isMuted ? colors.onPrimaryContainer : colors.onSurfaceVariant,
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 4,
+        children: [
+          if (mutedStore != null && target != null)
+            ScopedBuilder<MutedRepostsStore, MutedReposts>(
+              store: mutedStore,
+              onState: (context, muted) {
+                final isMuted = muted.containsUser(idStr: target.idStr, screenName: target.screenName);
+                final l10n = L10n.of(context);
+                final colors = Theme.of(context).colorScheme;
+                return FilterChip(
+                  avatar: Icon(
+                    Icons.repeat,
+                    size: 16,
+                    color: isMuted ? colors.onPrimaryContainer : colors.onSurfaceVariant,
+                  ),
+                  label: Text(isMuted ? l10n.user_reposts_hidden : l10n.hide_user_reposts),
+                  selected: isMuted,
+                  showCheckmark: false,
+                  visualDensity: VisualDensity.compact,
+                  onSelected: (_) => mutedStore.toggle(target),
+                );
+              },
             ),
-            label: Text(isMuted ? l10n.user_reposts_hidden : l10n.hide_user_reposts),
-            selected: isMuted,
-            showCheckmark: false,
-            visualDensity: VisualDensity.compact,
-            onSelected: (_) => mutedStore.toggle(target),
-          );
-        },
+          if (!widget.profile.postsHidden) dateChip,
+        ],
       ),
     );
   }
@@ -396,7 +444,7 @@ class _ProfileScreenBodyState extends State<ProfileScreenBody> with TickerProvid
                                                       children: displayRichText(descParts, linkStyle(context))
                                                   ))),
                                       ProfileMetadata(user),
-                                      _repostsMuteChip(context, user),
+                                      _profileFilterChips(context, user),
                                     ],
                                   )),
                                 ),
@@ -453,10 +501,16 @@ class _ProfileScreenBodyState extends State<ProfileScreenBody> with TickerProvid
                   ))
             ];
           },
-          body: TweetContextScope(
-            child: TabBarView(
-              controller: _tabController,
-              children: [for (final tab in profileTabs) _content(tab.id)],
+          body: MultiProvider(
+            providers: [
+              Provider<DateFilterStore>.value(value: _dateStore),
+              Provider<DateJumpController>.value(value: _dateJump),
+            ],
+            child: TweetContextScope(
+              child: TabBarView(
+                controller: _tabController,
+                children: [for (final tab in profileTabs) _content(tab.id)],
+              ),
             ),
           ),
         ),

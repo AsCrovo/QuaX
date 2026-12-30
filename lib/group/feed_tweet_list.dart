@@ -19,6 +19,8 @@ import 'package:quax/group/unrelated_tweets_warning.dart';
 import 'package:quax/release_notes/release_notes_banner.dart';
 import 'package:quax/release_notes/release_notes_model.dart';
 import 'package:quax/tweet/conversation.dart';
+import 'package:quax/tweet/date_filter.dart';
+import 'package:quax/tweet/date_filter_widgets.dart';
 import 'package:quax/tweet/media_filter.dart';
 import 'package:quax/tweet/media_filter_widgets.dart';
 import 'package:quax/tweet/new_posts_pill.dart';
@@ -42,6 +44,10 @@ class FeedTweetList extends StatefulWidget {
   /// The post to open the list on, when the user keeps the feed position.
   final String? initialTopItem;
   final ValueChanged<String>? onTopItemChanged;
+  final DateFilterStore? dateFilterStore;
+  final DateJumpController? dateJumpController;
+  final void Function(DateTime day)? onOpenRemoteDay;
+  final bool showDaySeparators;
 
   const FeedTweetList({
     super.key,
@@ -49,6 +55,10 @@ class FeedTweetList extends StatefulWidget {
     required this.emptyMessage,
     this.initialTopItem,
     this.onTopItemChanged,
+    this.dateFilterStore,
+    this.dateJumpController,
+    this.onOpenRemoteDay,
+    this.showDaySeparators = true,
   });
 
   @override
@@ -67,6 +77,7 @@ class _FeedTweetListState extends State<FeedTweetList> {
   Key _centerKey = UniqueKey();
   FeedRefreshController? _refreshController;
   FeedScrollController? _scrollController;
+  DateJumpController? _dateJumpController;
 
   /// Index of the post laid out first, the newer ones above it built only once scrolled to.
   int _anchor = 0;
@@ -75,6 +86,7 @@ class _FeedTweetListState extends State<FeedTweetList> {
   bool _anchorPlaced = false;
   FeedFilterOptions? _lastFilters;
   MutedReposts? _lastMutedReposts;
+  DateTime? _lastSelectedDate;
 
   @override
   void didChangeDependencies() {
@@ -89,13 +101,61 @@ class _FeedTweetListState extends State<FeedTweetList> {
       _refreshController?.unregister(_showRefresh);
       _refreshController = refreshController?..register(_showRefresh);
     }
+    final dateJump = widget.dateJumpController ?? readOptionalProvider<DateJumpController?>(context);
+    if (!identical(dateJump, _dateJumpController)) {
+      _dateJumpController?.unregister(_jumpToDate);
+      _dateJumpController?.unregisterSheetOpener(_openDateSheet);
+      _dateJumpController = dateJump
+        ?..register(_jumpToDate)
+        ..registerSheetOpener(_openDateSheet);
+    }
   }
 
   @override
   void dispose() {
     _refreshController?.unregister(_showRefresh);
     _scrollController?.unregister(_scrollListToTop);
+    _dateJumpController?.unregister(_jumpToDate);
+    _dateJumpController?.unregisterSheetOpener(_openDateSheet);
     super.dispose();
+  }
+
+  Future<DayJumpMatch?> _jumpToDate(DateTime targetDay) async {
+    final posts = widget.model.state.visiblePosts;
+    final match = findFirstIndexForDay(posts, targetDay);
+    if (match == null) return null;
+    if (_newPostsTracker.count > 0) _newPostsTracker.clear();
+    _moveAnchor(match.index);
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return match;
+    final inner = _inner;
+    if (inner != null && inner.hasClients) {
+      inner.position.correctPixels(0);
+    }
+    return match;
+  }
+
+  Future<void> _openDateSheet() async {
+    final dateStore = widget.dateFilterStore ?? readOptionalProvider<DateFilterStore?>(context);
+    if (dateStore == null || !mounted) return;
+    final view = widget.model.state;
+    final days = availableLocalDays(view.displayFilteredPosts);
+    final result = await showDateJumpSheet(
+      context,
+      availableDays: days,
+      selectedDay: dateStore.state,
+      canOpenRemote: widget.onOpenRemoteDay != null,
+    );
+    if (!mounted) return;
+    if (result == null) return;
+    await handleDatePickResult(
+      context,
+      result,
+      dateStore: dateStore,
+      jumpController: _dateJumpController,
+      onOpenRemoteDay: widget.onOpenRemoteDay,
+      hasMore: view.feed.hasMore,
+    );
   }
 
   /// Lays the list out from post [index], under a new center key.
@@ -200,7 +260,7 @@ class _FeedTweetListState extends State<FeedTweetList> {
   /// Refreshes the part of the feed that needs it most, preserving the reading position when enabled and scrolled down.
   Future<void> _pull() async {
     final keepScroll = readKeepScrollOnRefresh(PrefService.of(context, listen: false));
-    final shouldPreserve = keepScroll && !_wasAtTop();
+    final shouldPreserve = keepScroll && widget.model.state.selectedDate == null && !_wasAtTop();
     final snapshot = shouldPreserve ? _captureAnchorSnapshot() : null;
     final answered = await context.read<BackgroundRefreshModel?>()?.refreshFeed(widget.model.feed.hashes) ?? true;
     if (!mounted) return;
@@ -315,7 +375,8 @@ class _FeedTweetListState extends State<FeedTweetList> {
     if (view.feed.generation == 0) return const TweetsSkeletonPage();
     final filtersChanged =
         (_lastFilters != null && _lastFilters != view.filters) ||
-        (_lastMutedReposts != null && _lastMutedReposts != view.mutedReposts);
+        (_lastMutedReposts != null && _lastMutedReposts != view.mutedReposts) ||
+        _lastSelectedDate != view.selectedDate;
     if (filtersChanged) {
       _anchor = 0;
       _newPostsTracker.clear();
@@ -328,8 +389,11 @@ class _FeedTweetListState extends State<FeedTweetList> {
     }
     _lastFilters = view.filters;
     _lastMutedReposts = view.mutedReposts;
+    _lastSelectedDate = view.selectedDate;
     _placeAnchorOnce(view.visiblePosts);
-    return Stack(
+    final selectedDate = view.selectedDate;
+    final dateStore = widget.dateFilterStore;
+    final list = Stack(
       children: [
         RefreshIndicator(
           key: _refreshKey,
@@ -354,6 +418,21 @@ class _FeedTweetListState extends State<FeedTweetList> {
           ),
       ],
     );
+    if (selectedDate == null) return list;
+    return Column(
+      children: [
+        ActiveDateFilterBar(
+          selectedDay: selectedDate,
+          disableNextDay: !selectedDate.isBefore(localDayOf(DateTime.now())),
+          onPreviousDay: () => (dateStore != null ? dateStore.shiftDay(-1) : widget.model.setSelectedDate(shiftLocalDay(selectedDate, -1))),
+          onNextDay: () => (dateStore != null ? dateStore.shiftDay(1) : widget.model.setSelectedDate(shiftLocalDay(selectedDate, 1))),
+          onPickDate: _openDateSheet,
+          onOpenRemote: widget.onOpenRemoteDay != null ? () => widget.onOpenRemoteDay!(selectedDate) : null,
+          onClear: () => (dateStore != null ? dateStore.clear() : widget.model.setSelectedDate(null)),
+        ),
+        Expanded(child: list),
+      ],
+    );
   }
 
   /// Opens the list on the post kept, or at the top when it is no longer listed.
@@ -366,6 +445,32 @@ class _FeedTweetListState extends State<FeedTweetList> {
   Widget _scrollView(ShownFeedView view) {
     final posts = view.visiblePosts;
     if (posts.isEmpty) {
+      final selectedDate = view.selectedDate;
+      if (selectedDate != null) {
+        final days = availableLocalDays(view.displayFilteredPosts);
+        final adjacent = adjacentLocalDays(days, selectedDate);
+        final dateStore = widget.dateFilterStore;
+        return CustomScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          slivers: [
+            SliverToBoxAdapter(child: BackgroundRefreshErrorCards(chunks: widget.model.chunks)),
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: Center(
+                child: EmptyDateNotice(
+                  selectedDay: selectedDate,
+                  previousAvailableDay: adjacent.previous,
+                  nextAvailableDay: adjacent.next,
+                  onSelectDay: (day) => dateStore != null ? dateStore.selectDay(day) : widget.model.setSelectedDate(day),
+                  onOpenRemote: widget.onOpenRemoteDay != null ? () => widget.onOpenRemoteDay!(selectedDate) : null,
+                  onLoadMore: view.feed.hasMore && !view.loadingMore ? widget.model.loadMore : null,
+                  onClear: () => dateStore != null ? dateStore.clear() : widget.model.setSelectedDate(null),
+                ),
+              ),
+            ),
+          ],
+        );
+      }
       if (view.hasActiveFilters && view.feed.shown.isNotEmpty) {
         if (view.feed.hasMore && !view.pausedByLimit && !view.loadingMore && view.bottomError == null) {
           WidgetsBinding.instance.addPostFrameCallback((_) => widget.model.loadMore());
@@ -425,16 +530,26 @@ class _FeedTweetListState extends State<FeedTweetList> {
     if (index >= posts.length - _loadMoreAhead &&
         view.feed.hasMore &&
         view.bottomError == null &&
-        !view.pausedByLimit) {
+        !view.pausedByLimit &&
+        view.selectedDate == null) {
       WidgetsBinding.instance.addPostFrameCallback((_) => widget.model.loadMore());
     }
     if (index < posts.length) return _post(posts, index);
     return _BottomOfFeed(view: view, onRetry: widget.model.loadMore);
   }
 
-  Widget _post(List<TweetChain> posts, int index) => Column(
-    children: [_conversation(posts[index]), if (index < posts.length - 1) const TweetSeparator()],
-  );
+  Widget _post(List<TweetChain> posts, int index) {
+    final day = widget.showDaySeparators && shouldShowDaySeparator(posts, index)
+        ? chainPrimaryLocalDay(posts[index])
+        : null;
+    return Column(
+      children: [
+        if (day != null) DaySeparatorHeader(day: day),
+        _conversation(posts[index]),
+        if (index < posts.length - 1) const TweetSeparator(),
+      ],
+    );
+  }
 
   Widget _conversation(TweetChain chain) =>
       _posts[chain] ??= TweetConversation(id: chain.id, tweets: chain.tweets, username: null, isPinned: chain.isPinned);

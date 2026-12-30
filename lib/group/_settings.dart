@@ -1,9 +1,10 @@
 import 'package:flutter_triple/flutter_triple.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:provider/provider.dart';
 import 'package:quax/database/entities.dart';
 import 'package:quax/generated/l10n.dart';
 import 'package:quax/group/group_model.dart';
+import 'package:quax/tweet/date_filter.dart';
+import 'package:quax/tweet/date_filter_widgets.dart';
 import 'package:quax/tweet/media_filter.dart';
 import 'package:quax/tweet/media_filter_widgets.dart';
 import 'package:quax/tweet/new_posts_pill.dart';
@@ -22,24 +23,34 @@ Widget _sectionLabel(BuildContext context, String label) => Container(
 );
 
 void showFeedSettings(BuildContext context, GroupModel model) {
-  final filters = context.read<FeedFilterStore?>();
-  final mutedReposts = context.read<MutedRepostsStore?>();
-  showListSheet<void>(context, (context) {
-    final l10n = L10n.of(context);
+  final filters = readOptionalProvider<FeedFilterStore?>(context);
+  final mutedReposts = readOptionalProvider<MutedRepostsStore?>(context);
+  final dateStore = readOptionalProvider<DateFilterStore?>(context);
+  final dateJump = readOptionalProvider<DateJumpController?>(context);
+  showListSheet<void>(context, (sheetContext) {
+    final l10n = L10n.of(sheetContext);
     return ListSheet(
       title: l10n.filters,
       children: [
-        if (filters != null || mutedReposts != null) ...[
-          _sectionLabel(context, l10n.feed_display_filters),
+        if (filters != null || mutedReposts != null || dateStore != null) ...[
+          _sectionLabel(sheetContext, l10n.feed_display_filters),
           Container(
             alignment: AlignmentDirectional.centerStart,
             margin: const EdgeInsets.only(bottom: 4, left: 20, right: 20),
             child: Text(
               l10n.feed_display_filters_hint,
-              style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
+              style: TextStyle(color: Theme.of(sheetContext).colorScheme.onSurfaceVariant),
             ),
           ),
           if (filters != null) FeedFilterSwitches(store: filters),
+          if (dateStore != null && dateJump != null)
+            DateBrowseTile(
+              store: dateStore,
+              onTap: () {
+                Navigator.pop(sheetContext);
+                dateJump.openSheet();
+              },
+            ),
           if (mutedReposts != null) MutedRepostUsersTile(store: mutedReposts),
           const KeepScrollOnRefreshSwitch(secondary: Icon(Icons.vertical_align_center)),
           const NewPostsPillTimeoutPref(

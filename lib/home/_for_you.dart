@@ -5,6 +5,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:quax/client/accounts.dart';
 import 'package:quax/client/client.dart';
+import 'package:quax/tweet/date_filter.dart';
+import 'package:quax/tweet/date_filter_widgets.dart';
 import 'package:quax/tweet/media_filter.dart';
 import 'package:quax/tweet/paginated_tweet_list.dart';
 import 'package:quax/tweet/tweet_context_scope.dart';
@@ -31,6 +33,8 @@ class _ForYouTweetsState extends State<ForYouTweets> with AutomaticKeepAliveClie
   Disposer? _stopObservingFilters;
   MutedRepostsStore? _mutedRepostsStore;
   Disposer? _stopObservingMutedReposts;
+  DateFilterStore? _dateFilterStore;
+  Disposer? _stopObservingDate;
 
   @override
   bool get wantKeepAlive => true;
@@ -62,12 +66,22 @@ class _ForYouTweetsState extends State<ForYouTweets> with AutomaticKeepAliveClie
         _stopObservingMutedReposts = muted.observer(onState: widget.feed.setMutedReposts);
       }
     }
+    final dateStore = readOptionalProvider<DateFilterStore?>(context);
+    if (!identical(dateStore, _dateFilterStore)) {
+      _stopObservingDate?.call();
+      _dateFilterStore = dateStore;
+      if (dateStore != null) {
+        widget.feed.setSelectedDate(dateStore.state);
+        _stopObservingDate = dateStore.observer(onState: widget.feed.setSelectedDate);
+      }
+    }
   }
 
   @override
   void dispose() {
     _stopObservingFilters?.call();
     _stopObservingMutedReposts?.call();
+    _stopObservingDate?.call();
     _accountsChanges.cancel();
     super.dispose();
   }
@@ -105,6 +119,8 @@ class _ForYouTweetsState extends State<ForYouTweets> with AutomaticKeepAliveClie
         loadPage: _loadTweets,
         username: user.screenName,
         onRefresh: () async {},
+        dateFilterStore: readOptionalProvider<DateFilterStore?>(context),
+        dateJumpController: readOptionalProvider<DateJumpController?>(context),
         firstPageErrorPrefix: (l10n) => l10n.unable_to_load_the_tweets,
         newPageErrorPrefix: (l10n) => l10n.unable_to_load_the_next_page_of_tweets,
         emptyMessage: L10n.of(context).unable_to_load_the_tweets_for_the_feed,

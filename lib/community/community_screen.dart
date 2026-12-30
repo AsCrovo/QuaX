@@ -10,6 +10,8 @@ import 'package:quax/community/community.dart';
 import 'package:quax/community/community_model.dart';
 import 'package:quax/constants.dart';
 import 'package:quax/generated/l10n.dart';
+import 'package:quax/tweet/date_filter.dart';
+import 'package:quax/tweet/date_filter_widgets.dart';
 import 'package:quax/tweet/media_filter.dart';
 import 'package:quax/tweet/media_filter_widgets.dart';
 import 'package:quax/tweet/paginated_tweet_list.dart';
@@ -61,6 +63,9 @@ class _CommunityBodyState extends State<_CommunityBody> {
   late final _top = TimelinePagination((cursor) => Twitter.getCommunityTweets(widget.community.id, cursor: cursor));
   late final FeedFilterStore _filters;
   late final Disposer _stopObservingFilters;
+  final DateFilterStore _dateStore = DateFilterStore();
+  final DateJumpController _dateJump = DateJumpController();
+  late final Disposer _stopObservingDate;
   MutedRepostsStore? _mutedRepostsStore;
   Disposer? _stopObservingMutedReposts;
 
@@ -73,6 +78,8 @@ class _CommunityBodyState extends State<_CommunityBody> {
     );
     _top.feed.setFilters(_filters.state);
     _stopObservingFilters = _filters.observer(onState: _top.feed.setFilters);
+    _top.feed.setSelectedDate(_dateStore.state);
+    _stopObservingDate = _dateStore.observer(onState: _top.feed.setSelectedDate);
   }
 
   @override
@@ -92,8 +99,10 @@ class _CommunityBodyState extends State<_CommunityBody> {
   @override
   void dispose() {
     _stopObservingFilters();
+    _stopObservingDate();
     _stopObservingMutedReposts?.call();
     _filters.destroy();
+    _dateStore.destroy();
     _top.dispose();
     super.dispose();
   }
@@ -114,9 +123,10 @@ class _CommunityBodyState extends State<_CommunityBody> {
             innerBoxIsScrolled: innerBoxIsScrolled,
             actions: [
               OnlyMediaToggleButton(store: _filters),
+              HideRepostsToggleButton(store: _filters),
               Padding(
                 padding: const EdgeInsetsDirectional.only(end: 8),
-                child: HideRepostsToggleButton(store: _filters),
+                child: DateFilterIconButton(store: _dateStore, onPressed: _dateJump.openSheet),
               ),
             ],
           ),
@@ -131,6 +141,8 @@ class _CommunityBodyState extends State<_CommunityBody> {
                   feed: _top.feed,
                   loadPage: _top.loadPage,
                   username: null,
+                  dateFilterStore: _dateStore,
+                  dateJumpController: _dateJump,
                   firstPageErrorPrefix: (l10n) => l10n.unable_to_load_the_tweets,
                   newPageErrorPrefix: (l10n) => l10n.unable_to_load_the_next_page_of_tweets,
                   emptyMessage: L10n.of(context).no_results,

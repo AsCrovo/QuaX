@@ -17,6 +17,8 @@ import 'package:quax/saved/liked_tweet_model.dart';
 import 'package:quax/saved/saved_tab_order.dart';
 import 'package:quax/saved/saved_tweet_folder_model.dart';
 import 'package:quax/saved/saved_tweet_model.dart';
+import 'package:quax/tweet/date_filter.dart';
+import 'package:quax/tweet/date_filter_widgets.dart';
 import 'package:quax/tweet/media_filter.dart';
 import 'package:quax/tweet/media_filter_widgets.dart';
 import 'package:quax/tweet/tweet.dart';
@@ -41,6 +43,10 @@ class _SavedScreenState extends State<SavedScreen> with AutomaticKeepAliveClient
   // Selected folder filter: savedTabAll, savedTabUnfiled, or a folder id.
   String _filter = savedTabAll;
   late final FeedFilterStore _filters;
+  final DateFilterStore _dateStore = DateFilterStore();
+  final SavedDateBasisStore _dateBasisStore = SavedDateBasisStore();
+  Key _centerKey = UniqueKey();
+  int _anchor = 0;
 
   @override
   bool get wantKeepAlive => true;
@@ -58,6 +64,8 @@ class _SavedScreenState extends State<SavedScreen> with AutomaticKeepAliveClient
   @override
   void dispose() {
     _filters.destroy();
+    _dateStore.destroy();
+    _dateBasisStore.destroy();
     super.dispose();
   }
 
@@ -137,6 +145,168 @@ class _SavedScreenState extends State<SavedScreen> with AutomaticKeepAliveClient
     }
   }
 
+  DateTime? _publishedAtOf(String? content) {
+    if (content == null) return null;
+    try {
+      return TweetWithCard.fromJson(jsonDecode(content)).createdAt;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  DateTime? _dateOfTile(
+    ({String id, String? content, DateTime? savedAt}) tile,
+    SavedDateBasis basis,
+  ) => basis == SavedDateBasis.savedAt ? tile.savedAt : _publishedAtOf(tile.content);
+
+  List<({String id, String? content, DateTime? savedAt})> _currentRawTiles(BuildContext context) {
+    if (_filter == savedTabFavorites) {
+      return [
+        for (final tweet in context.read<LikedTweetModel>().state)
+          (id: tweet.id, content: tweet.content, savedAt: parseStoredTimestamp(tweet.likedAt)),
+      ];
+    }
+    return [
+      for (final tweet in _applyFilter(context.read<SavedTweetModel>().state))
+        (id: tweet.id, content: tweet.content, savedAt: tweet.savedAt),
+    ];
+  }
+
+  List<DateTime> _availableDaysForCurrent(BuildContext context, SavedDateBasis basis) {
+    final raw = _currentRawTiles(context);
+    return availableLocalDaysFromDates([for (final tile in raw) _dateOfTile(tile, basis)]);
+  }
+
+  Future<void> _openDateSheet() async {
+    final basis = _dateBasisStore.state;
+    final availableDays = _availableDaysForCurrent(context, basis);
+    final result = await showDateJumpSheet(
+      context,
+      availableDays: availableDays,
+      selectedDay: _dateStore.state,
+      savedDateBasis: basis,
+      onSavedDateBasisChanged: (next) {
+        _dateBasisStore.setBasis(next);
+        setState(() {
+          _anchor = 0;
+          _centerKey = UniqueKey();
+        });
+      },
+    );
+    if (!mounted || result == null) return;
+    if (result.action == DatePickAction.filterDay) {
+      _dateStore.selectDay(result.date);
+      setState(() {
+        _anchor = 0;
+        _centerKey = UniqueKey();
+      });
+      return;
+    }
+    if (result.action == DatePickAction.jump) {
+      if (_dateStore.state != null) {
+        _dateStore.clear();
+        await WidgetsBinding.instance.endOfFrame;
+        if (!mounted) return;
+      }
+      final latestBasis = _dateBasisStore.state;
+      final filters = _filters.state;
+      final muted = context.read<MutedRepostsStore?>()?.state ?? MutedReposts.empty;
+      final tiles = _currentRawTiles(context)
+          .where((tile) => _contentMatchesFilters(tile.content, filters, muted))
+          .toList();
+      final match = findFirstIndexForDateList(
+        [for (final tile in tiles) _dateOfTile(tile, latestBasis)],
+        result.date,
+      );
+      if (match == null) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(content: Text(L10n.of(context).date_not_loaded_hint(formatLocalDay(result.date)))),
+        );
+        return;
+      }
+      setState(() {
+        _anchor = match.index;
+        _centerKey = UniqueKey();
+      });
+      await WidgetsBinding.instance.endOfFrame;
+      if (mounted && widget.scrollController.hasClients && widget.scrollController.positions.length == 1) {
+        widget.scrollController.position.correctPixels(0);
+      }
+      if (!match.exact && mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(
+            content: Text(
+              L10n.of(context).date_jumped_to_nearest(formatLocalDay(result.date), formatLocalDay(match.matchedDay)),
+            ),
+          ),
+        );
+      }
+    }
+  }
+
+  Widget _dateChip() => ScopedBuilder<DateFilterStore, DateTime?>(
+    store: _dateStore,
+    onState: (context, selectedDay) => _filterChip(
+      icon: selectedDay != null ? Icons.event : Icons.calendar_today_outlined,
+      label: selectedDay != null ? formatLocalDay(selectedDay) : L10n.of(context).date_browse,
+      selected: selectedDay != null,
+      onSelected: (_) => _openDateSheet(),
+    ),
+  );
+
+  Widget _savedDateBar() => ScopedBuilder<DateFilterStore, DateTime?>(
+    store: _dateStore,
+    onState: (context, selectedDay) {
+      if (selectedDay == null) return const SizedBox.shrink();
+      return ScopedBuilder<SavedDateBasisStore, SavedDateBasis>(
+        store: _dateBasisStore,
+        onState: (context, basis) {
+          final l10n = L10n.of(context);
+          return ActiveDateFilterBar(
+            selectedDay: selectedDay,
+            disableNextDay: !selectedDay.isBefore(localDayOf(DateTime.now())),
+            onPreviousDay: () {
+              _dateStore.shiftDay(-1);
+              setState(() {
+                _anchor = 0;
+                _centerKey = UniqueKey();
+              });
+            },
+            onNextDay: () {
+              _dateStore.shiftDay(1);
+              setState(() {
+                _anchor = 0;
+                _centerKey = UniqueKey();
+              });
+            },
+            onPickDate: _openDateSheet,
+            onClear: () {
+              _dateStore.clear();
+              setState(() {
+                _anchor = 0;
+                _centerKey = UniqueKey();
+              });
+            },
+            trailingExtra: Padding(
+              padding: const EdgeInsets.only(right: 4),
+              child: ActionChip(
+                label: Text(basis == SavedDateBasis.savedAt ? l10n.date_basis_saved : l10n.date_basis_published),
+                visualDensity: VisualDensity.compact,
+                onPressed: () {
+                  _dateBasisStore.toggle();
+                  setState(() {
+                    _anchor = 0;
+                    _centerKey = UniqueKey();
+                  });
+                },
+              ),
+            ),
+          );
+        },
+      );
+    },
+  );
+
   Widget _buildFolderStrip() {
     var prefs = PrefService.of(context, listen: false);
     var showAll = prefs.get<bool>(optionSavedShowAllTab) ?? true;
@@ -150,7 +320,7 @@ class _SavedScreenState extends State<SavedScreen> with AutomaticKeepAliveClient
         // Reconcile before building chips so deleting the last folder falls back to "All".
         _reconcileFilter(folders, showUnfiled: showUnfiled, showFavorites: showFavorites);
 
-        var chips = <Widget>[_onlyMediaChip(), _hideRepostsChip()];
+        var chips = <Widget>[_onlyMediaChip(), _hideRepostsChip(), _dateChip()];
         for (var token in orderedSavedTabs(folders, storedOrder)) {
           if (token == savedTabAll) {
             if (showAll) chips.add(_folderChip(label: L10n.of(context).all, value: savedTabAll));
@@ -234,7 +404,11 @@ class _SavedScreenState extends State<SavedScreen> with AutomaticKeepAliveClient
           child: ChoiceChip(
             label: Text(label),
             selected: _filter == value,
-            onSelected: (_) => setState(() => _filter = value),
+            onSelected: (_) => setState(() {
+              _filter = value;
+              _anchor = 0;
+              _centerKey = UniqueKey();
+            }),
           ),
         ),
       ),
@@ -301,7 +475,10 @@ class _SavedScreenState extends State<SavedScreen> with AutomaticKeepAliveClient
     return _posts<SavedTweetModel, SavedTweet>(
       model,
       onRetry: model.listSavedTweets,
-      tilesOf: (tweets) => [for (final tweet in _applyFilter(tweets)) (id: tweet.id, content: tweet.content)],
+      tilesOf: (tweets) => [
+        for (final tweet in _applyFilter(tweets))
+          (id: tweet.id, content: tweet.content, savedAt: tweet.savedAt),
+      ],
     );
   }
 
@@ -310,14 +487,17 @@ class _SavedScreenState extends State<SavedScreen> with AutomaticKeepAliveClient
     return _posts<LikedTweetModel, LikedTweet>(
       model,
       onRetry: model.listLikedTweets,
-      tilesOf: (tweets) => [for (final tweet in tweets) (id: tweet.id, content: tweet.content)],
+      tilesOf: (tweets) => [
+        for (final tweet in tweets)
+          (id: tweet.id, content: tweet.content, savedAt: parseStoredTimestamp(tweet.likedAt)),
+      ],
     );
   }
 
   Widget _posts<S extends Store<List<T>>, T>(
     S store, {
     required VoidCallback onRetry,
-    required List<({String id, String? content})> Function(List<T> posts) tilesOf,
+    required List<({String id, String? content, DateTime? savedAt})> Function(List<T> posts) tilesOf,
   }) => SkeletonBuilder<S, List<T>>(
     store: store,
     onError: (_, error) => FullPageErrorWidget(
@@ -331,33 +511,108 @@ class _SavedScreenState extends State<SavedScreen> with AutomaticKeepAliveClient
       final mutedStore = context.read<MutedRepostsStore?>();
       return ScopedBuilder<FeedFilterStore, FeedFilterOptions>(
         store: _filters,
-        onState: (context, filters) {
-          Widget buildList(MutedReposts muted) {
-            final rawTiles = tilesOf(posts);
-            final tiles = (filters.isActive || muted.isNotEmpty)
-                ? rawTiles.where((tile) => _contentMatchesFilters(tile.content, filters, muted)).toList()
-                : rawTiles;
-            return RefreshIndicator(
-              onRefresh: _refresh,
-              child: tiles.isEmpty
-                  ? _buildEmptyState(filters: filters, muted: muted)
-                  : ListView.separated(
-                      controller: widget.scrollController,
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      padding: EdgeInsets.only(top: 4, bottom: MediaQuery.paddingOf(context).bottom),
-                      itemCount: tiles.length,
-                      separatorBuilder: (_, _) => const TweetSeparator(),
-                      itemBuilder: (_, index) => SavedTweetTile(id: tiles[index].id, content: tiles[index].content),
-                    ),
-            );
-          }
+        onState: (context, filters) => ScopedBuilder<DateFilterStore, DateTime?>(
+          store: _dateStore,
+          onState: (context, selectedDay) => ScopedBuilder<SavedDateBasisStore, SavedDateBasis>(
+            store: _dateBasisStore,
+            onState: (context, basis) {
+              Widget buildList(MutedReposts muted) {
+                final rawTiles = tilesOf(posts);
+                final displayFiltered = (filters.isActive || muted.isNotEmpty)
+                    ? rawTiles.where((tile) => _contentMatchesFilters(tile.content, filters, muted)).toList()
+                    : rawTiles;
+                final tiles = selectedDay != null
+                    ? displayFiltered.where((tile) {
+                        final date = _dateOfTile(tile, basis);
+                        return date != null && isSameLocalDay(date, selectedDay);
+                      }).toList()
+                    : displayFiltered;
+                final tileDates = [for (final tile in tiles) _dateOfTile(tile, basis)];
 
-          if (mutedStore == null) return buildList(MutedReposts.empty);
-          return ScopedBuilder<MutedRepostsStore, MutedReposts>(
-            store: mutedStore,
-            onState: (_, muted) => buildList(muted),
-          );
-        },
+                Widget buildEmpty() {
+                  if (selectedDay != null) {
+                    final days = availableLocalDaysFromDates(
+                      [for (final tile in displayFiltered) _dateOfTile(tile, basis)],
+                    );
+                    final adjacent = adjacentLocalDays(days, selectedDay);
+                    return LayoutBuilder(
+                      builder: (context, constraints) => SingleChildScrollView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                          child: Center(
+                            child: EmptyDateNotice(
+                              selectedDay: selectedDay,
+                              previousAvailableDay: adjacent.previous,
+                              nextAvailableDay: adjacent.next,
+                              onSelectDay: _dateStore.selectDay,
+                              onClear: _dateStore.clear,
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  }
+                  return _buildEmptyState(filters: filters, muted: muted);
+                }
+
+                Widget buildItem(int index) {
+                  final tile = tiles[index];
+                  final day = shouldShowDaySeparatorForDates(tileDates, index)
+                      ? localDayOf(tileDates[index]!)
+                      : null;
+                  return Column(
+                    children: [
+                      if (day != null) DaySeparatorHeader(day: day),
+                      SavedTweetTile(id: tile.id, content: tile.content),
+                      if (index < tiles.length - 1) const TweetSeparator(),
+                    ],
+                  );
+                }
+
+                final anchor = _anchor < tiles.length ? _anchor : 0;
+                return RefreshIndicator(
+                  onRefresh: _refresh,
+                  child: tiles.isEmpty
+                      ? buildEmpty()
+                      : (anchor > 0
+                          ? CustomScrollView(
+                              controller: widget.scrollController,
+                              center: _centerKey,
+                              physics: const AlwaysScrollableScrollPhysics(),
+                              slivers: [
+                                SliverList.builder(
+                                  itemCount: anchor,
+                                  itemBuilder: (_, index) => buildItem(anchor - 1 - index),
+                                ),
+                                SliverPadding(
+                                  key: _centerKey,
+                                  padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom),
+                                  sliver: SliverList.builder(
+                                    itemCount: tiles.length - anchor,
+                                    itemBuilder: (_, index) => buildItem(anchor + index),
+                                  ),
+                                ),
+                              ],
+                            )
+                          : ListView.builder(
+                              controller: widget.scrollController,
+                              physics: const AlwaysScrollableScrollPhysics(),
+                              padding: EdgeInsets.only(top: 4, bottom: MediaQuery.paddingOf(context).bottom),
+                              itemCount: tiles.length,
+                              itemBuilder: (_, index) => buildItem(index),
+                            )),
+                );
+              }
+
+              if (mutedStore == null) return buildList(MutedReposts.empty);
+              return ScopedBuilder<MutedRepostsStore, MutedReposts>(
+                store: mutedStore,
+                onState: (_, muted) => buildList(muted),
+              );
+            },
+          ),
+        ),
       );
     },
   );
@@ -390,6 +645,7 @@ class _SavedScreenState extends State<SavedScreen> with AutomaticKeepAliveClient
           child: Column(
             children: [
               _buildFolderStrip(),
+              _savedDateBar(),
               Expanded(
                 child: _filter == savedTabFavorites ? _likedPosts() : _savedPosts(),
               ),

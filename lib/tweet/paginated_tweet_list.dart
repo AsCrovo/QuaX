@@ -10,6 +10,8 @@ import 'package:quax/group/feed_scroll_controller.dart';
 import 'package:quax/release_notes/release_notes_model.dart';
 import 'package:quax/release_notes/release_notes_banner.dart';
 import 'package:quax/tweet/conversation.dart';
+import 'package:quax/tweet/date_filter.dart';
+import 'package:quax/tweet/date_filter_widgets.dart';
 import 'package:quax/tweet/media_filter.dart';
 import 'package:quax/tweet/media_filter_widgets.dart';
 import 'package:quax/tweet/new_posts_pill.dart';
@@ -62,6 +64,9 @@ class TweetFeedController {
   /// Users whose pure reposts are hidden locally across all feeds and profiles.
   final ValueNotifier<MutedReposts> mutedReposts = ValueNotifier(MutedReposts.empty);
 
+  /// Active in-memory-only local calendar day filter ("Only this day").
+  final ValueNotifier<DateTime?> selectedDate = ValueNotifier(null);
+
   /// Mirrors [filters.value.onlyMedia] for existing listeners.
   final ValueNotifier<bool> onlyMedia = ValueNotifier(false);
   final ValueNotifier<int> hiddenCount = ValueNotifier(0);
@@ -90,6 +95,13 @@ class TweetFeedController {
 
   bool get hasRawItems => _rawItems.isNotEmpty;
 
+  List<TweetChain> get rawItems => List.unmodifiable(_rawItems);
+
+  /// Raw items matching display filters (Images only / Hide reposts / muted reposts) before date projection.
+  List<TweetChain> get displayFilteredRawItems => _hasActiveDisplayFilters
+      ? _rawItems.where(_matchesDisplayFilters).toList()
+      : List<TweetChain>.of(_rawItems);
+
   List<TweetChain> get items => controller.items;
 
   /// Toggles the local "Images only" projection without losing already-fetched raw posts.
@@ -103,12 +115,16 @@ class TweetFeedController {
     return owner != null && mutedReposts.value.containsUser(idStr: owner.idStr, screenName: owner.screenName);
   }
 
-  /// Whether any feed toggle or applicable per-user repost mute is currently active.
-  bool get hasActiveFilters {
+  bool get hasActiveDateFilter => selectedDate.value != null;
+
+  bool get _hasActiveDisplayFilters {
     if (filters.value.isActive) return true;
     if (profileRepostOwner != null) return _isProfileOwnerMuted;
     return mutedReposts.value.isNotEmpty;
   }
+
+  /// Whether any feed toggle, per-user repost mute, or local day filter is currently active.
+  bool get hasActiveFilters => _hasActiveDisplayFilters || hasActiveDateFilter;
 
   FeedFilterOptions get _effectiveFilters =>
       _isProfileOwnerMuted ? filters.value.copyWith(hideReposts: true) : filters.value;
@@ -122,11 +138,17 @@ class TweetFeedController {
     hideReposts: filters.value.hideReposts || _isProfileOwnerMuted || (profileRepostOwner == null && mutedReposts.value.isNotEmpty),
   );
 
-  bool _matchesChain(TweetChain chain) => chainMatchesFeedFilters(
+  bool _matchesDisplayFilters(TweetChain chain) => chainMatchesFeedFilters(
     chain,
     _effectiveFilters,
     mutedReposts: _effectiveMutedReposts,
   );
+
+  bool _matchesChain(TweetChain chain) {
+    final day = selectedDate.value;
+    if (day != null && !chainMatchesLocalDay(chain, day)) return false;
+    return _matchesDisplayFilters(chain);
+  }
 
   void _reprojectLoadedItems() {
     pausedByLimit.value = false;
@@ -135,7 +157,16 @@ class TweetFeedController {
         ? _rawItems.where(_matchesChain).toList()
         : List<TweetChain>.of(_rawItems);
     hiddenCount.value = hasActiveFilters ? _rawItems.length - projected.length : 0;
-    _paging.replaceFirstPage(projected, _rawNextCursor);
+    // Never auto-paginate while viewing a single day; manual resume stays available via rawHasMore.
+    _paging.replaceFirstPage(projected, hasActiveDateFilter ? null : _rawNextCursor);
+  }
+
+  /// Updates the in-memory-only local calendar day filter without losing already-fetched raw posts.
+  void setSelectedDate(DateTime? day) {
+    final normalized = day == null ? null : localDayOf(day);
+    if (selectedDate.value == normalized) return;
+    selectedDate.value = normalized;
+    _reprojectLoadedItems();
   }
 
   /// Updates local display filters without losing already-fetched raw posts.
@@ -161,7 +192,7 @@ class TweetFeedController {
       hiddenCount.value = 0;
       pausedByLimit.value = false;
     }
-    if (hasActiveFilters) {
+    if (hasActiveFilters && !hasActiveDateFilter) {
       final bounded = await fetchBoundedMediaPage(
         cursor: cursor,
         fetchPage: _loader!,
@@ -180,6 +211,11 @@ class TweetFeedController {
     _rawItems.addAll(result.chains);
     _rawNextCursor = resolvedNext;
     _rawHasFetched = true;
+    if (hasActiveDateFilter) {
+      final matched = result.chains.where(_matchesChain).toList();
+      hiddenCount.value += result.chains.length - matched.length;
+      return (items: matched, nextCursor: null);
+    }
     return (items: result.chains, nextCursor: resolvedNext);
   }
 
@@ -199,7 +235,10 @@ class TweetFeedController {
       _rawNextCursor = bounded.nextCursor;
       hiddenCount.value += bounded.hiddenCount;
       pausedByLimit.value = bounded.pausedByLimit;
-      _paging.appendPage(bounded.matchedItems, bounded.pausedByLimit ? null : bounded.nextCursor);
+      _paging.appendPage(
+        bounded.matchedItems,
+        (bounded.pausedByLimit || hasActiveDateFilter) ? null : bounded.nextCursor,
+      );
     } catch (e, stackTrace) {
       _paging.setError(e, stackTrace);
     } finally {
@@ -223,12 +262,12 @@ class TweetFeedController {
     final oldRawItems = List<TweetChain>.of(_rawItems);
     final oldRawNextCursor = _rawNextCursor;
     final oldVisibleItems = List<TweetChain>.of(items);
-    final shouldMerge = preservePosition && oldRawItems.isNotEmpty;
+    final shouldMerge = preservePosition && !hasActiveDateFilter && oldRawItems.isNotEmpty;
     try {
       final List<TweetChain> incomingRaw;
       String? incomingNextCursor;
       bool incomingPausedByLimit = false;
-      if (hasActiveFilters) {
+      if (hasActiveFilters && !hasActiveDateFilter) {
         final bounded = await fetchBoundedMediaPage(
           cursor: null,
           fetchPage: _loader!,
@@ -284,7 +323,7 @@ class TweetFeedController {
           : List<TweetChain>.of(_rawItems);
       hiddenCount.value = hasActiveFilters ? _rawItems.length - projected.length : 0;
       pausedByLimit.value = incomingPausedByLimit;
-      _paging.replaceFirstPage(projected, pausedByLimit.value ? null : _rawNextCursor);
+      _paging.replaceFirstPage(projected, (pausedByLimit.value || hasActiveDateFilter) ? null : _rawNextCursor);
       refreshError.value = null;
       return const SoftRefreshResult(succeeded: true);
     } catch (e, stackTrace) {
@@ -304,6 +343,7 @@ class TweetFeedController {
     partialError.dispose();
     filters.dispose();
     mutedReposts.dispose();
+    selectedDate.dispose();
     onlyMedia.dispose();
     hiddenCount.dispose();
     pausedByLimit.dispose();
@@ -327,6 +367,10 @@ class PaginatedTweetList extends StatefulWidget {
   final String emptyMessage;
   final String? errorScreenName;
   final bool showReleaseNotes;
+  final DateFilterStore? dateFilterStore;
+  final DateJumpController? dateJumpController;
+  final void Function(DateTime day)? onOpenRemoteDay;
+  final bool showDaySeparators;
 
   const PaginatedTweetList({
     super.key,
@@ -339,6 +383,10 @@ class PaginatedTweetList extends StatefulWidget {
     this.errorScreenName,
     this.showReleaseNotes = true,
     this.onRefresh,
+    this.dateFilterStore,
+    this.dateJumpController,
+    this.onOpenRemoteDay,
+    this.showDaySeparators = true,
   });
 
   @override
@@ -357,6 +405,7 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
   Key _centerKey = UniqueKey();
   FeedRefreshController? _refreshController;
   FeedScrollController? _scrollController;
+  DateJumpController? _dateJumpController;
   // The same widget for the same post, so that a page that loads does not rebuild the posts on screen
   final Expando<Widget> _posts = Expando();
 
@@ -365,6 +414,7 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
   bool _visibilityCheckScheduled = false;
   FeedFilterOptions? _lastFilters;
   MutedReposts? _lastMutedReposts;
+  DateTime? _lastSelectedDate;
 
   PagingController<int, TweetChain> get _controller => widget.feed.controller;
 
@@ -374,6 +424,7 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
     feed.partialError.addListener(_onControllerChanged);
     feed.filters.addListener(_onControllerChanged);
     feed.mutedReposts.addListener(_onControllerChanged);
+    feed.selectedDate.addListener(_onControllerChanged);
     feed.onlyMedia.addListener(_onControllerChanged);
     feed.hiddenCount.addListener(_onControllerChanged);
     feed.pausedByLimit.addListener(_onControllerChanged);
@@ -386,6 +437,7 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
     feed.partialError.removeListener(_onControllerChanged);
     feed.filters.removeListener(_onControllerChanged);
     feed.mutedReposts.removeListener(_onControllerChanged);
+    feed.selectedDate.removeListener(_onControllerChanged);
     feed.onlyMedia.removeListener(_onControllerChanged);
     feed.hiddenCount.removeListener(_onControllerChanged);
     feed.pausedByLimit.removeListener(_onControllerChanged);
@@ -398,12 +450,21 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
     widget.feed.loader = widget.loadPage;
     _lastFilters = widget.feed.filters.value;
     _lastMutedReposts = widget.feed.mutedReposts.value;
+    _lastSelectedDate = widget.feed.selectedDate.value;
     _attachFeed(widget.feed);
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final dateJump = widget.dateJumpController ?? _readOrNull<DateJumpController?>();
+    if (!identical(dateJump, _dateJumpController)) {
+      _dateJumpController?.unregister(_jumpToDate);
+      _dateJumpController?.unregisterSheetOpener(_openDateSheet);
+      _dateJumpController = dateJump
+        ?..register(_jumpToDate)
+        ..registerSheetOpener(_openDateSheet);
+    }
     // Only feeds that support pull-to-refresh expose their refresh and anchor scroll-to-top to the app-bar buttons
     if (widget.onRefresh == null) return;
     final refreshController = _readOrNull<FeedRefreshController>();
@@ -416,6 +477,42 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
       _scrollController?.unregister(_scrollListToTop);
       _scrollController = scrollController?..register(_scrollListToTop);
     }
+  }
+
+  Future<DayJumpMatch?> _jumpToDate(DateTime targetDay) async {
+    final items = widget.feed.items;
+    final match = findFirstIndexForDay(items, targetDay);
+    if (match == null) return null;
+    if (_newPostsTracker.count > 0) _newPostsTracker.clear();
+    _moveAnchor(match.index);
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return match;
+    final inner = _inner;
+    if (inner != null && inner.hasClients) {
+      inner.position.correctPixels(0);
+    }
+    return match;
+  }
+
+  Future<void> _openDateSheet() async {
+    final dateStore = widget.dateFilterStore ?? _readOrNull<DateFilterStore?>();
+    if (dateStore == null || !mounted) return;
+    final days = availableLocalDays(widget.feed.displayFilteredRawItems);
+    final result = await showDateJumpSheet(
+      context,
+      availableDays: days,
+      selectedDay: dateStore.state,
+      canOpenRemote: widget.onOpenRemoteDay != null,
+    );
+    if (!mounted || result == null) return;
+    await handleDatePickResult(
+      context,
+      result,
+      dateStore: dateStore,
+      jumpController: _dateJumpController,
+      onOpenRemoteDay: widget.onOpenRemoteDay,
+      hasMore: widget.feed.rawHasMore,
+    );
   }
 
   T? _readOrNull<T>() {
@@ -441,6 +538,8 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
     _detachFeed(widget.feed);
     _refreshController?.unregister(_showRefresh);
     _scrollController?.unregister(_scrollListToTop);
+    _dateJumpController?.unregister(_jumpToDate);
+    _dateJumpController?.unregisterSheetOpener(_openDateSheet);
     super.dispose();
   }
 
@@ -448,11 +547,14 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
     if (!mounted) return;
     final nextFilters = widget.feed.filters.value;
     final nextMuted = widget.feed.mutedReposts.value;
+    final nextDate = widget.feed.selectedDate.value;
     final filtersChanged =
         (_lastFilters != null && _lastFilters != nextFilters) ||
-        (_lastMutedReposts != null && _lastMutedReposts != nextMuted);
+        (_lastMutedReposts != null && _lastMutedReposts != nextMuted) ||
+        _lastSelectedDate != nextDate;
     _lastFilters = nextFilters;
     _lastMutedReposts = nextMuted;
+    _lastSelectedDate = nextDate;
     setState(() {
       if (filtersChanged) {
         _anchor = 0;
@@ -634,7 +736,7 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
   Future<void> _handleRefresh() async {
     final releaseNotes = context.read<ReleaseNotesModel?>();
     final keepScroll = readKeepScrollOnRefresh(PrefService.of(context, listen: false));
-    final shouldPreserve = keepScroll && !_wasAtTop();
+    final shouldPreserve = keepScroll && !widget.feed.hasActiveDateFilter && !_wasAtTop();
     final snapshot = shouldPreserve ? _captureAnchorSnapshot() : null;
     await widget.onRefresh?.call();
     if (!mounted) return;
@@ -704,7 +806,28 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
       ),
     );
 
-    return _wrapWithRefresh(list);
+    final wrapped = _wrapWithRefresh(list);
+    final selectedDate = widget.feed.selectedDate.value;
+    if (selectedDate == null) return wrapped;
+    final dateStore = widget.dateFilterStore ?? _readOrNull<DateFilterStore?>();
+    return Column(
+      children: [
+        ActiveDateFilterBar(
+          selectedDay: selectedDate,
+          disableNextDay: !selectedDate.isBefore(localDayOf(DateTime.now())),
+          onPreviousDay: () => dateStore != null
+              ? dateStore.shiftDay(-1)
+              : widget.feed.setSelectedDate(shiftLocalDay(selectedDate, -1)),
+          onNextDay: () => dateStore != null
+              ? dateStore.shiftDay(1)
+              : widget.feed.setSelectedDate(shiftLocalDay(selectedDate, 1)),
+          onPickDate: _openDateSheet,
+          onOpenRemote: widget.onOpenRemoteDay != null ? () => widget.onOpenRemoteDay!(selectedDate) : null,
+          onClear: () => dateStore != null ? dateStore.clear() : widget.feed.setSelectedDate(null),
+        ),
+        Expanded(child: wrapped),
+      ],
+    );
   }
 
   Widget _scrollView(PagingState<int, TweetChain> state, NextPageCallback fetchNextPage) {
@@ -799,9 +922,18 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
     );
   }
 
-  Widget _separatedItem(List<TweetChain> items, int index) => Column(
-    children: [_buildChain(items[index]), if (index < items.length - 1) const TweetSeparator()],
-  );
+  Widget _separatedItem(List<TweetChain> items, int index) {
+    final day = widget.showDaySeparators && shouldShowDaySeparator(items, index)
+        ? chainPrimaryLocalDay(items[index])
+        : null;
+    return Column(
+      children: [
+        if (day != null) DaySeparatorHeader(day: day),
+        _buildChain(items[index]),
+        if (index < items.length - 1) const TweetSeparator(),
+      ],
+    );
+  }
 
   List<Widget> _footerSlivers(TweetFeedController feed, bool showPausedFooter) => [
     if (feed.loadingMoreFiltered.value)
@@ -822,10 +954,45 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
           ),
         ),
       ),
+    if (!showPausedFooter &&
+        feed.hasActiveDateFilter &&
+        feed.rawHasMore &&
+        feed.items.isNotEmpty &&
+        !feed.loadingMoreFiltered.value)
+      SliverPadding(
+        padding: EdgeInsets.only(top: 12, bottom: MediaQuery.paddingOf(context).bottom + 16),
+        sliver: SliverToBoxAdapter(
+          child: Center(
+            child: FilledButton.tonalIcon(
+              onPressed: feed.resumeFilteredLoad,
+              icon: const Icon(Icons.expand_more),
+              label: Text(L10n.of(context).load_more_older_posts),
+            ),
+          ),
+        ),
+      ),
   ];
 
   Widget _emptyWidget() {
     final feed = widget.feed;
+    final selectedDate = feed.selectedDate.value;
+    if (selectedDate != null) {
+      if (feed.loadingMoreFiltered.value) return const TweetsSkeletonPage();
+      final days = availableLocalDays(feed.displayFilteredRawItems);
+      final adjacent = adjacentLocalDays(days, selectedDate);
+      final dateStore = widget.dateFilterStore ?? _readOrNull<DateFilterStore?>();
+      return Center(
+        child: EmptyDateNotice(
+          selectedDay: selectedDate,
+          previousAvailableDay: adjacent.previous,
+          nextAvailableDay: adjacent.next,
+          onSelectDay: (day) => dateStore != null ? dateStore.selectDay(day) : feed.setSelectedDate(day),
+          onOpenRemote: widget.onOpenRemoteDay != null ? () => widget.onOpenRemoteDay!(selectedDate) : null,
+          onLoadMore: feed.rawHasMore ? feed.resumeFilteredLoad : null,
+          onClear: () => dateStore != null ? dateStore.clear() : feed.setSelectedDate(null),
+        ),
+      );
+    }
     if (feed.hasActiveFilters && (feed.hasRawItems || feed.pausedByLimit.value)) {
       if (feed.loadingMoreFiltered.value) return const TweetsSkeletonPage();
       return Center(

@@ -15,6 +15,9 @@ import 'package:quax/group/refresh/shown_feed_id.dart';
 import 'package:quax/group/shown_feed_model.dart';
 import 'package:flutter_triple/flutter_triple.dart';
 import 'package:quax/subscriptions/users_model.dart';
+import 'package:quax/tweet/date_filter.dart';
+import 'package:quax/tweet/date_filter_widgets.dart';
+import 'package:quax/tweet/day_browse_screen.dart';
 import 'package:quax/tweet/media_filter.dart';
 import 'package:quax/tweet/tweet_context_scope.dart';
 import 'package:quax/tweet/tweet_skeleton.dart';
@@ -42,6 +45,8 @@ class _SubscriptionGroupFeedState extends State<SubscriptionGroupFeed> {
   Disposer? _stopObservingFilters;
   MutedRepostsStore? _mutedRepostsStore;
   Disposer? _stopObservingMutedReposts;
+  DateFilterStore? _dateFilterStore;
+  Disposer? _stopObservingDate;
   String? _position;
   bool _ready = false;
 
@@ -82,12 +87,22 @@ class _SubscriptionGroupFeedState extends State<SubscriptionGroupFeed> {
         _stopObservingMutedReposts = muted.observer(onState: _model.setMutedReposts);
       }
     }
+    final dateStore = readOptionalProvider<DateFilterStore?>(context);
+    if (!identical(dateStore, _dateFilterStore)) {
+      _stopObservingDate?.call();
+      _dateFilterStore = dateStore;
+      if (dateStore != null) {
+        _model.setSelectedDate(dateStore.state);
+        _stopObservingDate = dateStore.observer(onState: _model.setSelectedDate);
+      }
+    }
   }
 
   @override
   void dispose() {
     _stopObservingFilters?.call();
     _stopObservingMutedReposts?.call();
+    _stopObservingDate?.call();
     super.dispose();
   }
 
@@ -119,6 +134,11 @@ class _SubscriptionGroupFeedState extends State<SubscriptionGroupFeed> {
       return const Scaffold(body: TweetsSkeletonPage());
     }
     final keepPosition = PrefService.of(context).get<bool>(optionKeepFeedOffset) ?? false;
+    final dateStore = readOptionalProvider<DateFilterStore?>(context);
+    final dateJump = readOptionalProvider<DateJumpController?>(context);
+    final filterStore = readOptionalProvider<FeedFilterStore?>(context);
+    final hasSearchableChunks = widget.chunks.any((chunk) => chunk is SearchFeedChunk);
+    final groupTitle = widget.group.isMainFeed ? L10n.of(context).following : widget.group.name;
     return Scaffold(
       body: TweetContextScope(
         child: FeedTweetList(
@@ -126,6 +146,16 @@ class _SubscriptionGroupFeedState extends State<SubscriptionGroupFeed> {
           emptyMessage: L10n.of(context).could_not_find_any_tweets_from_the_last_7_days,
           initialTopItem: _position,
           onTopItemChanged: keepPosition ? _storePosition : null,
+          dateFilterStore: dateStore,
+          dateJumpController: dateJump,
+          onOpenRemoteDay: hasSearchableChunks
+              ? (day) => openDayBrowse(
+                  context,
+                  source: GroupDaySearchSource(title: groupTitle, chunks: widget.chunks),
+                  initialDay: day,
+                  filterStore: filterStore,
+                )
+              : null,
         ),
       ),
     );

@@ -175,8 +175,97 @@
   "@data_exported_to_fileName": {},
   "data_imported_successfully": "数据导入成功",
   "@data_imported_successfully": {},
+  "date_active_subtitle": "正在查看 {date}",
+  "@date_active_subtitle": {
+    "placeholders": {
+      "date": {}
+    }
+  },
+  "date_back_to_all": "回到全部",
+  "@date_back_to_all": {},
+  "date_basis_published": "发布日期",
+  "@date_basis_published": {},
+  "date_basis_saved": "收藏/喜欢日期",
+  "@date_basis_saved": {},
+  "date_browse": "按日期查看",
+  "@date_browse": {},
+  "date_browse_online": "联网查看该日",
+  "@date_browse_online": {},
+  "date_browse_online_description": "通过 X 搜索直达任意历史日期（不污染本地缓存）",
+  "@date_browse_online_description": {},
+  "date_empty_loaded": "{date} 暂无已加载推文",
+  "@date_empty_loaded": {
+    "placeholders": {
+      "date": {}
+    }
+  },
+  "date_empty_online": "{date} 未找到匹配推文",
+  "@date_empty_online": {
+    "placeholders": {
+      "date": {}
+    }
+  },
+  "date_jump_and_filter": "跳转日期 / 按天查看",
+  "@date_jump_and_filter": {},
+  "date_jumped_to_nearest": "{target} 暂无已加载推文，已跳至最近的 {matched}",
+  "@date_jumped_to_nearest": {
+    "placeholders": {
+      "target": {},
+      "matched": {}
+    }
+  },
+  "date_load_more_day": "继续加载该日更多内容",
+  "@date_load_more_day": {},
+  "date_load_more_hint": "已显示 {count} 条匹配推文，可能仍有更早内容",
+  "@date_load_more_hint": {
+    "placeholders": {
+      "count": {}
+    }
+  },
+  "date_mode_filter": "仅看某天",
+  "@date_mode_filter": {},
+  "date_mode_jump": "跳转日期",
+  "@date_mode_jump": {},
+  "date_next_day": "后一天",
+  "@date_next_day": {},
+  "date_no_queries": "当前没有可联网按天搜索的来源",
+  "@date_no_queries": {},
+  "date_not_loaded_hint": "当前已加载内容中不包含 {date}",
+  "@date_not_loaded_hint": {
+    "placeholders": {
+      "date": {}
+    }
+  },
+  "date_online_repost_hint": "X 搜索可能不包含部分较早的转帖或受保护推文",
+  "@date_online_repost_hint": {},
+  "date_online_title": "按天浏览",
+  "@date_online_title": {},
+  "date_pick_calendar": "从日历选择日期",
+  "@date_pick_calendar": {},
+  "date_previous_day": "前一天",
+  "@date_previous_day": {},
+  "date_recent_loaded": "已加载的日期",
+  "@date_recent_loaded": {},
+  "date_saved_basis": "日期口径",
+  "@date_saved_basis": {},
+  "date_skipped_communities": "已跳过 {count} 个社群（X 搜索不支持按日期查找社群）",
+  "@date_skipped_communities": {
+    "placeholders": {
+      "count": {}
+    }
+  },
+  "date_stripped_search_filters": "已临时覆盖 {count} 条已保存搜索自带的日期范围",
+  "@date_stripped_search_filters": {
+    "placeholders": {
+      "count": {}
+    }
+  },
   "date_subscribed": "订阅日期",
   "@date_subscribed": {},
+  "date_today": "今天",
+  "@date_today": {},
+  "date_yesterday": "昨天",
+  "@date_yesterday": {},
   "days_short": "{count} 天",
   "@days_short": {},
   "default_color": "默认颜色",

@@ -2,6 +2,8 @@ import 'package:flutter_triple/flutter_triple.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:quax/generated/l10n.dart';
+import 'package:quax/tweet/date_filter.dart';
+import 'package:quax/tweet/date_filter_widgets.dart';
 import 'package:quax/tweet/media_filter.dart';
 import 'package:quax/ui/list_sheet.dart';
 import 'package:quax/ui/pills.dart';
@@ -112,20 +114,41 @@ class FeedFilterMenuButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final target = store ?? context.read<FeedFilterStore?>();
+    final target = store ?? readOptionalProvider<FeedFilterStore?>(context);
     if (target == null) return const SizedBox.shrink();
-    final mutedStore = context.read<MutedRepostsStore?>();
+    final mutedStore = readOptionalProvider<MutedRepostsStore?>(context);
+    final dateStore = readOptionalProvider<DateFilterStore?>(context);
+    final dateJump = readOptionalProvider<DateJumpController?>(context);
 
     return ScopedBuilder<FeedFilterStore, FeedFilterOptions>(
       key: ValueKey('${target.key}-menu'),
       store: target,
       onState: (context, filters) {
+        Widget buildWithDate(int mutedCount) {
+          if (dateStore == null) {
+            return _buildButton(context, target, filters, mutedCount, 0, mutedStore, dateStore, dateJump);
+          }
+          return ScopedBuilder<DateFilterStore, DateTime?>(
+            store: dateStore,
+            onState: (context, selectedDate) => _buildButton(
+              context,
+              target,
+              filters,
+              mutedCount,
+              selectedDate != null ? 1 : 0,
+              mutedStore,
+              dateStore,
+              dateJump,
+            ),
+          );
+        }
+
         if (mutedStore == null) {
-          return _buildButton(context, target, filters, 0, null);
+          return buildWithDate(0);
         }
         return ScopedBuilder<MutedRepostsStore, MutedReposts>(
           store: mutedStore,
-          onState: (context, muted) => _buildButton(context, target, filters, muted.length, mutedStore),
+          onState: (context, muted) => buildWithDate(muted.length),
         );
       },
     );
@@ -136,9 +159,12 @@ class FeedFilterMenuButton extends StatelessWidget {
     FeedFilterStore target,
     FeedFilterOptions filters,
     int mutedCount,
+    int dateCount,
     MutedRepostsStore? mutedStore,
+    DateFilterStore? dateStore,
+    DateJumpController? dateJump,
   ) {
-    final count = filters.activeCount + (mutedCount > 0 ? 1 : 0);
+    final count = filters.activeCount + (mutedCount > 0 ? 1 : 0) + dateCount;
     final isActive = count > 0;
     final colors = Theme.of(context).colorScheme;
     final label = L10n.of(context).feed_display_filters;
@@ -149,7 +175,13 @@ class FeedFilterMenuButton extends StatelessWidget {
         Tooltip(
           message: label,
           child: IconButton(
-            onPressed: () => showFeedFiltersSheet(context, target, mutedStore: mutedStore),
+            onPressed: () => showFeedFiltersSheet(
+              context,
+              target,
+              mutedStore: mutedStore,
+              dateStore: dateStore,
+              dateJump: dateJump,
+            ),
             icon: Icon(
               isActive ? Icons.filter_alt : Icons.filter_alt_outlined,
               semanticLabel: label,
@@ -293,19 +325,30 @@ void showMutedRepostUsersSheet(BuildContext context, MutedRepostsStore store) {
 }
 
 /// Opens a lightweight bottom sheet with instant toggles for both local feed display filters.
-void showFeedFiltersSheet(BuildContext context, FeedFilterStore store, {MutedRepostsStore? mutedStore}) {
-  final effectiveMutedStore = mutedStore ?? context.read<MutedRepostsStore?>();
+void showFeedFiltersSheet(
+  BuildContext context,
+  FeedFilterStore store, {
+  MutedRepostsStore? mutedStore,
+  DateFilterStore? dateStore,
+  DateJumpController? dateJump,
+}) {
+  final effectiveMutedStore = mutedStore ?? readOptionalProvider<MutedRepostsStore?>(context);
+  final effectiveDateStore = dateStore ?? readOptionalProvider<DateFilterStore?>(context);
+  final effectiveDateJump = dateJump ?? readOptionalProvider<DateJumpController?>(context);
   showListSheet<void>(context, (sheetContext) {
     final l10n = L10n.of(sheetContext);
     return ScopedBuilder<FeedFilterStore, FeedFilterOptions>(
       store: store,
       onState: (_, filters) => ListSheet(
         title: l10n.feed_display_filters,
-        footer: filters.isActive
+        footer: filters.isActive || effectiveDateStore?.state != null
             ? ListTile(
                 leading: const Icon(Icons.filter_alt_off_outlined),
                 title: Text(l10n.clear_filters),
-                onTap: () => store.clearAll(),
+                onTap: () {
+                  store.clearAll();
+                  effectiveDateStore?.clear();
+                },
               )
             : null,
         children: [
@@ -320,6 +363,16 @@ void showFeedFiltersSheet(BuildContext context, FeedFilterStore store, {MutedRep
             ),
           ),
           FeedFilterSwitches(store: store),
+          if (effectiveDateStore != null && effectiveDateJump != null) ...[
+            const Divider(height: 16),
+            DateBrowseTile(
+              store: effectiveDateStore,
+              onTap: () {
+                Navigator.pop(sheetContext);
+                effectiveDateJump.openSheet();
+              },
+            ),
+          ],
           if (effectiveMutedStore != null) ...[
             const Divider(height: 16),
             MutedRepostUsersTile(store: effectiveMutedStore),

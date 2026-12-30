@@ -1,5 +1,15 @@
 [
   {
+    "version": "5.1.0",
+    "notes": [
+      "Added Jump to day and Only this day dual-mode date browsing (zero network requests for loaded posts, in-memory only so restarting always restores the full timeline) across Groups, Following, For you, Lists, Communities, Profile Tweets/Replies, and Saved/Liked",
+      "Added isolated temporary online day browsing (DayBrowseScreen) for Groups, Following, Lists (list:<id>), and Profiles (from:<handle>) using X Search since:(D-1) until:(D+1) with local-timezone trimming, 476-char chunk repacking, early-stop paging, and zero FeedCache pollution",
+      "Disabled 5-page auto-paging when Only this day yields no loaded posts, showing an empty-day card with adjacent loaded days, optional online lookup, and manual load-more controls",
+      "Saved and Liked now default to saved/liked date with a quick toggle to switch to post publish date (tweet.createdAt)",
+      "Added lightweight inline day separators across timelines and integrated date controls into the compact filter menu for narrow 360dp screens"
+    ]
+  },
+  {
     "version": "5.0.4",
     "notes": [
       "Added auto-hide timeout setting for the new posts pill (default 5 s; supports Never / 3 s / 5 s / 8 s / 10 s / 15 s) in Settings > Posts right under Keep reading position on refresh and as a compact entry in the feed filter sheet",

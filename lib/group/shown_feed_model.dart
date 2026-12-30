@@ -9,6 +9,7 @@ import 'package:quax/group/feed_chunk.dart';
 import 'package:quax/group/feed_chunk_page.dart';
 import 'package:quax/group/shown_feed.dart';
 import 'package:quax/subscriptions/refreshed_profiles.dart';
+import 'package:quax/tweet/date_filter.dart';
 import 'package:quax/tweet/media_filter.dart';
 import 'package:quax/user.dart';
 
@@ -27,6 +28,9 @@ class ShownFeedView {
   /// Users whose pure reposts are hidden locally across all feeds and profiles.
   final MutedReposts? mutedReposts;
 
+  /// Active in-memory-only local calendar day filter ("View by day").
+  final DateTime? selectedDate;
+
   /// Whether the last [ShownFeedModel.loadMore] stopped at [maxAutoPagesPerLoad] without finding a visible post.
   final bool pausedByLimit;
 
@@ -37,6 +41,7 @@ class ShownFeedView {
     this.hasUnrelatedPosts = false,
     this.filters = FeedFilterOptions.none,
     this.mutedReposts,
+    this.selectedDate,
     this.pausedByLimit = false,
   });
 
@@ -46,13 +51,31 @@ class ShownFeedView {
 
   bool get hasMutedReposts => mutedReposts?.isNotEmpty ?? false;
 
-  bool get hasActiveFilters => filters.isActive || hasMutedReposts;
+  bool get hasActiveDateFilter => selectedDate != null;
+
+  bool get hasActiveDisplayFilters => filters.isActive || hasMutedReposts;
+
+  bool get hasActiveFilters => hasActiveDisplayFilters || hasActiveDateFilter;
 
   /// Effective notice filters combining global toggles and per-user repost muting.
   FeedFilterOptions get noticeFilters =>
       FeedFilterOptions(onlyMedia: filters.onlyMedia, hideReposts: filters.hideReposts || hasMutedReposts);
 
-  List<TweetChain> get visiblePosts => hasActiveFilters
+  List<TweetChain> get visiblePosts {
+    final day = selectedDate;
+    if (!hasActiveFilters) return feed.shown;
+    return feed.shown.where((chain) {
+      if (day != null && !chainMatchesLocalDay(chain, day)) return false;
+      if (hasActiveDisplayFilters && !chainMatchesFeedFilters(chain, filters, mutedReposts: mutedReposts)) {
+        return false;
+      }
+      return true;
+    }).toList();
+  }
+
+  /// Posts matching display filters (Images only / Hide reposts / muted reposts) before date projection,
+  /// used to build the local day index accurately.
+  List<TweetChain> get displayFilteredPosts => hasActiveDisplayFilters
       ? feed.shown.where((chain) => chainMatchesFeedFilters(chain, filters, mutedReposts: mutedReposts)).toList()
       : feed.shown;
 
@@ -107,6 +130,7 @@ class ShownFeedModel extends Store<ShownFeedView> {
           hasUnrelatedPosts: unrelated.isNotEmpty,
           filters: state.filters,
           mutedReposts: state.mutedReposts,
+          selectedDate: state.selectedDate,
         ),
       );
     } finally {
@@ -143,6 +167,7 @@ class ShownFeedModel extends Store<ShownFeedView> {
         hasUnrelatedPosts: state.hasUnrelatedPosts,
         filters: next,
         mutedReposts: state.mutedReposts,
+        selectedDate: state.selectedDate,
       ),
     );
   }
@@ -158,6 +183,24 @@ class ShownFeedModel extends Store<ShownFeedView> {
         hasUnrelatedPosts: state.hasUnrelatedPosts,
         filters: state.filters,
         mutedReposts: next,
+        selectedDate: state.selectedDate,
+      ),
+    );
+  }
+
+  /// Updates the in-memory-only local calendar day filter without touching cached chunks.
+  void setSelectedDate(DateTime? day) {
+    final normalized = day == null ? null : localDayOf(day);
+    if (state.selectedDate == normalized) return;
+    update(
+      ShownFeedView(
+        feed,
+        loadingMore: state.loadingMore,
+        bottomError: state.bottomError,
+        hasUnrelatedPosts: state.hasUnrelatedPosts,
+        filters: state.filters,
+        mutedReposts: state.mutedReposts,
+        selectedDate: normalized,
       ),
     );
   }
@@ -228,6 +271,7 @@ class ShownFeedModel extends Store<ShownFeedView> {
       hasUnrelatedPosts: hasUnrelatedPosts ?? state.hasUnrelatedPosts,
       filters: state.filters,
       mutedReposts: state.mutedReposts,
+      selectedDate: state.selectedDate,
       pausedByLimit: state.pausedByLimit,
     ),
   );
@@ -240,6 +284,7 @@ class ShownFeedModel extends Store<ShownFeedView> {
       hasUnrelatedPosts: state.hasUnrelatedPosts,
       filters: state.filters,
       mutedReposts: state.mutedReposts,
+      selectedDate: state.selectedDate,
       pausedByLimit: pausedByLimit,
     ),
   );

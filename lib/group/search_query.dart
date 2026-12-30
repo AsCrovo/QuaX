@@ -48,13 +48,14 @@ List<List<SearchableSubscription>> packFeedChunks(
   List<SearchableSubscription> subscriptions, {
   required bool includeReplies,
   required bool includeRetweets,
+  int maxLength = maxQueryLength,
 }) {
   int queryLengthOf(List<SearchableSubscription> chunk) =>
       _feedSearchQuery(chunk, includeReplies: includeReplies, includeRetweets: includeRetweets).length;
 
   final chunks = <List<SearchableSubscription>>[];
   for (final subscription in subscriptions) {
-    if (chunks.isNotEmpty && queryLengthOf([...chunks.last, subscription]) <= maxQueryLength) {
+    if (chunks.isNotEmpty && queryLengthOf([...chunks.last, subscription]) <= maxLength) {
       chunks.last.add(subscription);
     } else {
       chunks.add([subscription]);
