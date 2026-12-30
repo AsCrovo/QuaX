@@ -249,9 +249,10 @@ class _ProfileScreenBodyState extends State<ProfileScreenBody> with TickerProvid
     final mutedStore = context.read<MutedRepostsStore?>();
     final target = MutedRepostUser.fromUser(idStr: user.idStr, screenName: user.screenName, name: user.name);
     final screenName = user.screenName;
-    final dateChip = ScopedBuilder<DateFilterStore, DateTime?>(
+    final dateChip = ScopedBuilder<DateFilterStore, DateFilterState>(
       store: _dateStore,
-      onState: (context, selectedDay) {
+      onState: (context, dateState) {
+        final selectedDay = dateState.day;
         final l10n = L10n.of(context);
         final colors = Theme.of(context).colorScheme;
         final isActive = selectedDay != null;

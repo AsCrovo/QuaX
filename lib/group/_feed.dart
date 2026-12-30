@@ -92,8 +92,8 @@ class _SubscriptionGroupFeedState extends State<SubscriptionGroupFeed> {
       _stopObservingDate?.call();
       _dateFilterStore = dateStore;
       if (dateStore != null) {
-        _model.setSelectedDate(dateStore.state);
-        _stopObservingDate = dateStore.observer(onState: _model.setSelectedDate);
+        _model.setSelectedDate(dateStore.selectedDay);
+        _stopObservingDate = dateStore.observer(onState: (next) => _model.setSelectedDate(next.day));
       }
     }
   }

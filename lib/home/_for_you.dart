@@ -71,8 +71,8 @@ class _ForYouTweetsState extends State<ForYouTweets> with AutomaticKeepAliveClie
       _stopObservingDate?.call();
       _dateFilterStore = dateStore;
       if (dateStore != null) {
-        widget.feed.setSelectedDate(dateStore.state);
-        _stopObservingDate = dateStore.observer(onState: widget.feed.setSelectedDate);
+        widget.feed.setSelectedDate(dateStore.selectedDay);
+        _stopObservingDate = dateStore.observer(onState: (next) => widget.feed.setSelectedDate(next.day));
       }
     }
   }

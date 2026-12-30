@@ -70,8 +70,8 @@ class _ProfileTweetsState extends State<ProfileTweets> with AutomaticKeepAliveCl
       _stopObservingDate?.call();
       _dateFilterStore = dateStore;
       if (dateStore != null) {
-        _feed.setSelectedDate(dateStore.state);
-        _stopObservingDate = dateStore.observer(onState: _feed.setSelectedDate);
+        _feed.setSelectedDate(dateStore.selectedDay);
+        _stopObservingDate = dateStore.observer(onState: (next) => _feed.setSelectedDate(next.day));
       }
     }
   }

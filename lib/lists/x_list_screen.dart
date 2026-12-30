@@ -72,8 +72,8 @@ class _XListBodyState extends State<_XListBody> {
     );
     _tweets.feed.setFilters(_filters.state);
     _stopObservingFilters = _filters.observer(onState: _tweets.feed.setFilters);
-    _tweets.feed.setSelectedDate(_dateStore.state);
-    _stopObservingDate = _dateStore.observer(onState: _tweets.feed.setSelectedDate);
+    _tweets.feed.setSelectedDate(_dateStore.selectedDay);
+    _stopObservingDate = _dateStore.observer(onState: (next) => _tweets.feed.setSelectedDate(next.day));
     if (widget.showMembers) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) openListMembers(context, widget.loaded);

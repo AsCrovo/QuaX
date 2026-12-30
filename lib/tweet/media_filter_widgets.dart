@@ -128,14 +128,14 @@ class FeedFilterMenuButton extends StatelessWidget {
           if (dateStore == null) {
             return _buildButton(context, target, filters, mutedCount, 0, mutedStore, dateStore, dateJump);
           }
-          return ScopedBuilder<DateFilterStore, DateTime?>(
+          return ScopedBuilder<DateFilterStore, DateFilterState>(
             store: dateStore,
-            onState: (context, selectedDate) => _buildButton(
+            onState: (context, dateState) => _buildButton(
               context,
               target,
               filters,
               mutedCount,
-              selectedDate != null ? 1 : 0,
+              dateState.isActive ? 1 : 0,
               mutedStore,
               dateStore,
               dateJump,
@@ -341,7 +341,7 @@ void showFeedFiltersSheet(
       store: store,
       onState: (_, filters) => ListSheet(
         title: l10n.feed_display_filters,
-        footer: filters.isActive || effectiveDateStore?.state != null
+        footer: filters.isActive || (effectiveDateStore?.state.isActive ?? false)
             ? ListTile(
                 leading: const Icon(Icons.filter_alt_off_outlined),
                 title: Text(l10n.clear_filters),

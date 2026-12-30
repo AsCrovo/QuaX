@@ -143,7 +143,7 @@ class _FeedTweetListState extends State<FeedTweetList> {
     final result = await showDateJumpSheet(
       context,
       availableDays: days,
-      selectedDay: dateStore.state,
+      selectedDay: dateStore.selectedDay,
       canOpenRemote: widget.onOpenRemoteDay != null,
     );
     if (!mounted) return;
@@ -503,7 +503,7 @@ class _FeedTweetListState extends State<FeedTweetList> {
           SliverList.builder(
             key: _aboveKey,
             itemCount: anchor,
-            itemBuilder: (context, index) => _post(posts, anchor - 1 - index),
+            itemBuilder: (context, index) => _post(posts, anchor - 1 - index, anchor: anchor),
           ),
         ],
         SliverMainAxisGroup(
@@ -515,7 +515,7 @@ class _FeedTweetListState extends State<FeedTweetList> {
               sliver: SliverList.builder(
                 key: _belowKey,
                 itemCount: posts.length - anchor + 1,
-                itemBuilder: (context, index) => _below(view, anchor + index),
+                itemBuilder: (context, index) => _below(view, anchor + index, anchor: anchor),
               ),
             ),
           ],
@@ -525,7 +525,7 @@ class _FeedTweetListState extends State<FeedTweetList> {
   }
 
   /// The post at [index], or the bottom of the list past the last one.
-  Widget _below(ShownFeedView view, int index) {
+  Widget _below(ShownFeedView view, int index, {required int anchor}) {
     final posts = view.visiblePosts;
     if (index >= posts.length - _loadMoreAhead &&
         view.feed.hasMore &&
@@ -534,19 +534,29 @@ class _FeedTweetListState extends State<FeedTweetList> {
         view.selectedDate == null) {
       WidgetsBinding.instance.addPostFrameCallback((_) => widget.model.loadMore());
     }
-    if (index < posts.length) return _post(posts, index);
+    if (index < posts.length) return _post(posts, index, anchor: anchor);
     return _BottomOfFeed(view: view, onRetry: widget.model.loadMore);
   }
 
-  Widget _post(List<TweetChain> posts, int index) {
-    final day = widget.showDaySeparators && shouldShowDaySeparator(posts, index)
+  Widget _post(List<TweetChain> posts, int index, {required int anchor}) {
+    // Keep the anchor post flush at the viewport top by putting its day divider at the end of item anchor - 1.
+    final leadingDay = widget.showDaySeparators &&
+            !(anchor > 0 && index == anchor) &&
+            shouldShowDaySeparator(posts, index)
         ? chainPrimaryLocalDay(posts[index])
+        : null;
+    final trailingAnchorDay = widget.showDaySeparators &&
+            anchor > 0 &&
+            index == anchor - 1 &&
+            shouldShowDaySeparator(posts, anchor)
+        ? chainPrimaryLocalDay(posts[anchor])
         : null;
     return Column(
       children: [
-        if (day != null) DaySeparatorHeader(day: day),
+        if (leadingDay != null) DaySeparatorHeader(day: leadingDay),
         _conversation(posts[index]),
         if (index < posts.length - 1) const TweetSeparator(),
+        if (trailingAnchorDay != null) DaySeparatorHeader(day: trailingAnchorDay),
       ],
     );
   }

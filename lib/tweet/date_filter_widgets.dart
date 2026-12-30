@@ -251,7 +251,7 @@ Future<void> handleDatePickResult(
       return;
     case DatePickAction.jump:
       // Clear any active single-day filter first so the full timeline context is visible when jumping.
-      if (dateStore.state != null) {
+      if (dateStore.selectedDay != null) {
         dateStore.clear();
         await WidgetsBinding.instance.endOfFrame;
       }
@@ -301,10 +301,10 @@ class DateFilterIconButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final colors = Theme.of(context).colorScheme;
-    return ScopedBuilder<DateFilterStore, DateTime?>(
+    return ScopedBuilder<DateFilterStore, DateFilterState>(
       store: store,
-      onState: (context, selectedDay) {
-        final isActive = selectedDay != null;
+      onState: (context, dateState) {
+        final isActive = dateState.isActive;
         final style = isActive
             ? discStyle(context).copyWith(
                 backgroundColor: WidgetStatePropertyAll(colors.primary),
@@ -337,15 +337,18 @@ class DateBrowseTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
-    return ScopedBuilder<DateFilterStore, DateTime?>(
+    return ScopedBuilder<DateFilterStore, DateFilterState>(
       store: store,
-      onState: (_, selectedDay) => ListTile(
-        leading: Icon(selectedDay != null ? Icons.event : Icons.calendar_today_outlined),
-        title: Text(l10n.date_jump_and_filter),
-        subtitle: selectedDay != null ? Text(l10n.date_active_subtitle(formatLocalDay(selectedDay))) : null,
-        trailing: const Icon(Icons.chevron_right),
-        onTap: onTap,
-      ),
+      onState: (_, dateState) {
+        final selectedDay = dateState.day;
+        return ListTile(
+          leading: Icon(selectedDay != null ? Icons.event : Icons.calendar_today_outlined),
+          title: Text(l10n.date_jump_and_filter),
+          subtitle: selectedDay != null ? Text(l10n.date_active_subtitle(formatLocalDay(selectedDay))) : null,
+          trailing: const Icon(Icons.chevron_right),
+          onTap: onTap,
+        );
+      },
     );
   }
 }

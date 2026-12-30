@@ -78,8 +78,8 @@ class _CommunityBodyState extends State<_CommunityBody> {
     );
     _top.feed.setFilters(_filters.state);
     _stopObservingFilters = _filters.observer(onState: _top.feed.setFilters);
-    _top.feed.setSelectedDate(_dateStore.state);
-    _stopObservingDate = _dateStore.observer(onState: _top.feed.setSelectedDate);
+    _top.feed.setSelectedDate(_dateStore.selectedDay);
+    _stopObservingDate = _dateStore.observer(onState: (next) => _top.feed.setSelectedDate(next.day));
   }
 
   @override

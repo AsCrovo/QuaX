@@ -183,7 +183,7 @@ class _SavedScreenState extends State<SavedScreen> with AutomaticKeepAliveClient
     final result = await showDateJumpSheet(
       context,
       availableDays: availableDays,
-      selectedDay: _dateStore.state,
+      selectedDay: _dateStore.selectedDay,
       savedDateBasis: basis,
       onSavedDateBasisChanged: (next) {
         _dateBasisStore.setBasis(next);
@@ -203,7 +203,7 @@ class _SavedScreenState extends State<SavedScreen> with AutomaticKeepAliveClient
       return;
     }
     if (result.action == DatePickAction.jump) {
-      if (_dateStore.state != null) {
+      if (_dateStore.selectedDay != null) {
         _dateStore.clear();
         await WidgetsBinding.instance.endOfFrame;
         if (!mounted) return;
@@ -244,19 +244,23 @@ class _SavedScreenState extends State<SavedScreen> with AutomaticKeepAliveClient
     }
   }
 
-  Widget _dateChip() => ScopedBuilder<DateFilterStore, DateTime?>(
+  Widget _dateChip() => ScopedBuilder<DateFilterStore, DateFilterState>(
     store: _dateStore,
-    onState: (context, selectedDay) => _filterChip(
-      icon: selectedDay != null ? Icons.event : Icons.calendar_today_outlined,
-      label: selectedDay != null ? formatLocalDay(selectedDay) : L10n.of(context).date_browse,
-      selected: selectedDay != null,
-      onSelected: (_) => _openDateSheet(),
-    ),
+    onState: (context, dateState) {
+      final selectedDay = dateState.day;
+      return _filterChip(
+        icon: selectedDay != null ? Icons.event : Icons.calendar_today_outlined,
+        label: selectedDay != null ? formatLocalDay(selectedDay) : L10n.of(context).date_browse,
+        selected: selectedDay != null,
+        onSelected: (_) => _openDateSheet(),
+      );
+    },
   );
 
-  Widget _savedDateBar() => ScopedBuilder<DateFilterStore, DateTime?>(
+  Widget _savedDateBar() => ScopedBuilder<DateFilterStore, DateFilterState>(
     store: _dateStore,
-    onState: (context, selectedDay) {
+    onState: (context, dateState) {
+      final selectedDay = dateState.day;
       if (selectedDay == null) return const SizedBox.shrink();
       return ScopedBuilder<SavedDateBasisStore, SavedDateBasis>(
         store: _dateBasisStore,
@@ -511,11 +515,13 @@ class _SavedScreenState extends State<SavedScreen> with AutomaticKeepAliveClient
       final mutedStore = context.read<MutedRepostsStore?>();
       return ScopedBuilder<FeedFilterStore, FeedFilterOptions>(
         store: _filters,
-        onState: (context, filters) => ScopedBuilder<DateFilterStore, DateTime?>(
+        onState: (context, filters) => ScopedBuilder<DateFilterStore, DateFilterState>(
           store: _dateStore,
-          onState: (context, selectedDay) => ScopedBuilder<SavedDateBasisStore, SavedDateBasis>(
-            store: _dateBasisStore,
-            onState: (context, basis) {
+          onState: (context, dateState) {
+            final selectedDay = dateState.day;
+            return ScopedBuilder<SavedDateBasisStore, SavedDateBasis>(
+              store: _dateBasisStore,
+              onState: (context, basis) {
               Widget buildList(MutedReposts muted) {
                 final rawTiles = tilesOf(posts);
                 final displayFiltered = (filters.isActive || muted.isNotEmpty)
@@ -556,21 +562,28 @@ class _SavedScreenState extends State<SavedScreen> with AutomaticKeepAliveClient
                   return _buildEmptyState(filters: filters, muted: muted);
                 }
 
+                final anchor = _anchor < tiles.length ? _anchor : 0;
+
                 Widget buildItem(int index) {
                   final tile = tiles[index];
-                  final day = shouldShowDaySeparatorForDates(tileDates, index)
+                  final leadingDay = !(anchor > 0 && index == anchor) && shouldShowDaySeparatorForDates(tileDates, index)
                       ? localDayOf(tileDates[index]!)
+                      : null;
+                  final trailingAnchorDay = anchor > 0 &&
+                          index == anchor - 1 &&
+                          shouldShowDaySeparatorForDates(tileDates, anchor)
+                      ? localDayOf(tileDates[anchor]!)
                       : null;
                   return Column(
                     children: [
-                      if (day != null) DaySeparatorHeader(day: day),
+                      if (leadingDay != null) DaySeparatorHeader(day: leadingDay),
                       SavedTweetTile(id: tile.id, content: tile.content),
                       if (index < tiles.length - 1) const TweetSeparator(),
+                      if (trailingAnchorDay != null) DaySeparatorHeader(day: trailingAnchorDay),
                     ],
                   );
                 }
 
-                final anchor = _anchor < tiles.length ? _anchor : 0;
                 return RefreshIndicator(
                   onRefresh: _refresh,
                   child: tiles.isEmpty
@@ -610,8 +623,9 @@ class _SavedScreenState extends State<SavedScreen> with AutomaticKeepAliveClient
                 store: mutedStore,
                 onState: (_, muted) => buildList(muted),
               );
-            },
-          ),
+              },
+            );
+          },
         ),
       );
     },

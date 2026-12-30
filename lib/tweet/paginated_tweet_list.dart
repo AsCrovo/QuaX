@@ -501,7 +501,7 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
     final result = await showDateJumpSheet(
       context,
       availableDays: days,
-      selectedDay: dateStore.state,
+      selectedDay: dateStore.selectedDay,
       canOpenRemote: widget.onOpenRemoteDay != null,
     );
     if (!mounted || result == null) return;
@@ -881,7 +881,7 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
         SliverList.builder(
           key: _aboveKey,
           itemCount: anchor,
-          itemBuilder: (context, index) => _separatedItem(items, anchor - 1 - index),
+          itemBuilder: (context, index) => _separatedItem(items, anchor - 1 - index, anchor: anchor),
         ),
         SliverMainAxisGroup(
           key: _centerKey,
@@ -900,7 +900,7 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
                       !feed.pausedByLimit.value) {
                     WidgetsBinding.instance.addPostFrameCallback((_) => fetchNextPage());
                   }
-                  return _separatedItem(items, itemIndex);
+                  return _separatedItem(items, itemIndex, anchor: anchor);
                 },
               ),
             ),
@@ -922,15 +922,25 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
     );
   }
 
-  Widget _separatedItem(List<TweetChain> items, int index) {
-    final day = widget.showDaySeparators && shouldShowDaySeparator(items, index)
+  Widget _separatedItem(List<TweetChain> items, int index, {int anchor = 0}) {
+    // Keep the anchor post flush at the viewport top by putting its day divider at the end of item anchor - 1.
+    final leadingDay = widget.showDaySeparators &&
+            !(anchor > 0 && index == anchor) &&
+            shouldShowDaySeparator(items, index)
         ? chainPrimaryLocalDay(items[index])
+        : null;
+    final trailingAnchorDay = widget.showDaySeparators &&
+            anchor > 0 &&
+            index == anchor - 1 &&
+            shouldShowDaySeparator(items, anchor)
+        ? chainPrimaryLocalDay(items[anchor])
         : null;
     return Column(
       children: [
-        if (day != null) DaySeparatorHeader(day: day),
+        if (leadingDay != null) DaySeparatorHeader(day: leadingDay),
         _buildChain(items[index]),
         if (index < items.length - 1) const TweetSeparator(),
+        if (trailingAnchorDay != null) DaySeparatorHeader(day: trailingAnchorDay),
       ],
     );
   }

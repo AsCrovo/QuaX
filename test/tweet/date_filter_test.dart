@@ -28,9 +28,16 @@ TweetWithCard _tweet(
   List<String> mediaTypes = const [],
   TweetWithCard? retweeted,
 }) {
+  final text = 'post $id';
   final tweet = TweetWithCard()
     ..idStr = id
-    ..text = 'post $id'
+    ..text = text
+    ..fullText = text
+    ..displayTextRange = [0, text.length]
+    ..retweetCount = 0
+    ..quoteCount = 0
+    ..favoriteCount = 0
+    ..replyCount = 0
     ..user = (User()
       ..idStr = 'u1'
       ..screenName = 'tester'
@@ -304,20 +311,21 @@ void main() {
       addTearDown(dateStore.destroy);
       addTearDown(basisStore.destroy);
 
-      expect(dateStore.state, isNull, reason: 'Starts unfiltered');
+      expect(dateStore.selectedDay, isNull, reason: 'Starts unfiltered');
       expect(basisStore.state, SavedDateBasis.savedAt, reason: 'Saved defaults to saved/liked date');
 
       dateStore.selectDay(DateTime(2026, 12, 28, 22, 15));
-      expect(dateStore.state, DateTime(2026, 12, 28), reason: 'Normalizes selected day');
+      expect(dateStore.selectedDay, DateTime(2026, 12, 28), reason: 'Normalizes selected day');
 
       dateStore.shiftDay(-1);
-      expect(dateStore.state, DateTime(2026, 12, 27), reason: 'Shifts to previous day');
+      expect(dateStore.selectedDay, DateTime(2026, 12, 27), reason: 'Shifts to previous day');
 
       dateStore.shiftDay(2);
-      expect(dateStore.state, DateTime(2026, 12, 29), reason: 'Shifts forward two days');
+      expect(dateStore.selectedDay, DateTime(2026, 12, 29), reason: 'Shifts forward two days');
 
       dateStore.clear();
-      expect(dateStore.state, isNull, reason: 'Clears back to all days');
+      expect(dateStore.selectedDay, isNull, reason: 'Clears back to all days');
+      expect(dateStore.state, DateFilterState.none, reason: 'State resets to DateFilterState.none');
 
       basisStore.toggle();
       expect(basisStore.state, SavedDateBasis.createdAt, reason: 'Toggles to post publish date');

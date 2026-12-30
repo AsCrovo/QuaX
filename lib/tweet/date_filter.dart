@@ -394,26 +394,47 @@ class ProfileDaySearchSource extends DaySearchSource {
   }
 }
 
+/// Immutable non-null wrapper for the selected local calendar day in [DateFilterStore].
+/// Wrapped so `flutter_triple`'s `Store.update` always emits when clearing back to `null`.
+class DateFilterState {
+  final DateTime? day;
+
+  const DateFilterState(this.day);
+
+  static const DateFilterState none = DateFilterState(null);
+
+  bool get isActive => day != null;
+
+  @override
+  bool operator ==(Object other) => identical(this, other) || other is DateFilterState && other.day == day;
+
+  @override
+  int get hashCode => day.hashCode;
+}
+
 /// In-memory-only store for the currently selected local calendar day filter.
 /// Never persisted to [PrefService] so restarting the app always restores the full timeline.
-class DateFilterStore extends Store<DateTime?> {
-  DateFilterStore([DateTime? initialDay]) : super(initialDay == null ? null : localDayOf(initialDay));
+class DateFilterStore extends Store<DateFilterState> {
+  DateFilterStore([DateTime? initialDay])
+    : super(initialDay == null ? DateFilterState.none : DateFilterState(localDayOf(initialDay)));
+
+  DateTime? get selectedDay => state.day;
 
   void selectDay(DateTime day) {
-    final normalized = localDayOf(day);
-    if (state == normalized) return;
-    update(normalized);
+    final next = DateFilterState(localDayOf(day));
+    if (state == next) return;
+    update(next);
   }
 
   void shiftDay(int deltaDays) {
-    final current = state;
+    final current = state.day;
     if (current == null) return;
-    update(shiftLocalDay(current, deltaDays));
+    update(DateFilterState(shiftLocalDay(current, deltaDays)));
   }
 
   void clear() {
-    if (state == null) return;
-    update(null);
+    if (!state.isActive) return;
+    update(DateFilterState.none);
   }
 }
 
