@@ -1539,7 +1539,7 @@ void main() {
       );
 
       unawaited(loop.model.refreshFeed(hashes));
-      async.flushMicrotasks();
+      async.elapse(const Duration(seconds: 15));
       expect(loop.askedChunks, [_a.hash, _b.hash], reason: 'Second pull refreshes the older remaining chunk');
       expect(
         loop.model.chunkRefreshProgress(hashes),
