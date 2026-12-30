@@ -18,6 +18,7 @@ import 'package:quax/tweet/media_filter.dart';
 import 'package:quax/tweet/paginated_tweet_list.dart';
 
 import '../subscriptions/fixtures.dart';
+import '../tweet/pump_tweets.dart';
 import '../ui/pump_app.dart';
 
 Media _media(String type) => Media()..type = type;
@@ -469,11 +470,13 @@ void main() {
             Provider<ReleaseNotesModel?>.value(value: null),
             Provider<FeedRefreshController?>.value(value: null),
           ],
-          child: FeedTweetList(
-            model: model,
-            emptyMessage: 'Empty',
-            dateFilterStore: dateStore,
-            dateJumpController: dateJump,
+          child: withAppModels(
+            FeedTweetList(
+              model: model,
+              emptyMessage: 'Empty',
+              dateFilterStore: dateStore,
+              dateJumpController: dateJump,
+            ),
           ),
         ),
         settle: false,
