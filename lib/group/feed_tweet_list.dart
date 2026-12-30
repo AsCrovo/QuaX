@@ -246,15 +246,21 @@ class _FeedTweetListState extends State<FeedTweetList> {
       if (!mounted) return;
     }
     final controller = _scrollController;
-    if (controller != null && controller.hasClients) controller.jumpTo(0);
+    if (controller != null && controller.hasClients) {
+      controller.jumpTo(0);
+      return;
+    }
+    final inner = _inner;
+    if (inner != null && inner.hasClients) inner.jumpTo(0);
   }
 
   Future<void> _showRefresh() async => _refreshKey.currentState?.show();
 
-  Future<void> _rebuildFromCache() async {
+  Future<({bool fellBackToLatest})> _rebuildFromCache({bool preservePosition = false}) async {
     final releaseNotes = context.read<ReleaseNotesModel?>();
-    await widget.model.rebuild();
+    final result = await widget.model.rebuild(preservePosition: preservePosition);
     releaseNotes?.hide();
+    return result;
   }
 
   /// Refreshes the part of the feed that needs it most, preserving the reading position when enabled and scrolled down.
@@ -264,16 +270,29 @@ class _FeedTweetListState extends State<FeedTweetList> {
     final snapshot = shouldPreserve ? _captureAnchorSnapshot() : null;
     final answered = await context.read<BackgroundRefreshModel?>()?.refreshFeed(widget.model.feed.hashes) ?? true;
     if (!mounted) return;
-    await _rebuildFromCache();
+    final rebuilt = await _rebuildFromCache(preservePosition: shouldPreserve);
     if (!mounted) return;
     if (shouldPreserve) {
-      _applyPreservedAnchor(snapshot, keepScroll: keepScroll);
+      if (rebuilt.fellBackToLatest) {
+        if (_newPostsTracker.count > 0) setState(_newPostsTracker.clear);
+        await _jumpToTop();
+        if (!mounted) return;
+        _showFallbackHint();
+      } else {
+        _applyPreservedAnchor(snapshot, keepScroll: keepScroll);
+      }
       if (!answered) _showRefreshFailedHint();
       return;
     }
     if (_newPostsTracker.count > 0) setState(_newPostsTracker.clear);
     await _jumpToTop();
     if (!answered) await _showErrorCards();
+  }
+
+  void _showFallbackHint() {
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(content: Text(L10n.of(context).refresh_jumped_to_latest)),
+    );
   }
 
   void _applyPreservedAnchor(ScrollAnchorSnapshot? snapshot, {required bool keepScroll}) {

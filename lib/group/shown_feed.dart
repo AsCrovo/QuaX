@@ -1,9 +1,13 @@
 import 'package:quax/client/client.dart';
 import 'package:quax/group/feed_cache.dart';
+import 'package:quax/tweet/refresh_scroll_anchor.dart';
 import 'package:quax/utils/iterables.dart';
 
 /// Where the list of a feed stands in a chunk: the cursor of its next page, and its oldest post loaded.
 typedef ChunkPosition = ({String? cursor, DateTime? oldest});
+
+/// Outcome of rebuilding a [ShownFeed] while preserving the user's current reading position.
+typedef PreservedRebuildResult = ({ShownFeed feed, bool fellBackToLatest});
 
 /// The list of a feed on screen, built from the cache of its chunks, and what it does not show yet.
 class ShownFeed {
@@ -44,6 +48,52 @@ class ShownFeed {
     };
     final posts = sortChainsNewestFirst(unseenChains(cached.values.expand((pages) => pages.expand((p) => p.chains))));
     return _split(posts, positions, generation: generation + 1);
+  }
+
+  /// Rebuilds from [cache] while keeping already-shown posts and the reading anchor visible when overlapping.
+  /// Prevents cache trimming and multi-chunk frontier shifts from dropping or holding back the reading position.
+  PreservedRebuildResult rebuildPreservingPosition(Map<String, List<CachedPage>> cache) {
+    final rebuilt = rebuild(cache);
+    if (shown.isEmpty) return (feed: rebuilt, fellBackToLatest: false);
+
+    final rebuiltAll = [...rebuilt.shown, ...rebuilt.held];
+    if (rebuiltAll.isEmpty) {
+      return (
+        feed: ShownFeed(
+          shown: shown,
+          held: held,
+          hashes: hashes,
+          positions: positions,
+          generation: rebuilt.generation,
+        ),
+        fellBackToLatest: false,
+      );
+    }
+
+    final existingIds = {for (final chain in shown) ...chainIdentityKeys(chain)};
+    final overlapped = rebuiltAll.any((chain) => chainIdentityKeys(chain).any(existingIds.contains));
+    if (!overlapped) {
+      return (feed: rebuilt, fellBackToLatest: true);
+    }
+
+    final newChains = unseenChains(rebuiltAll, [...shown, ...held]);
+    final mergedPositions = <String, ChunkPosition>{
+      for (final entry in rebuilt.positions.entries)
+        entry.key: _keepOlderPosition(positions[entry.key], entry.value),
+      for (final entry in positions.entries)
+        if (hashes.contains(entry.key) && !rebuilt.positions.containsKey(entry.key)) entry.key: entry.value,
+    };
+    final mergedShown = newChains.isEmpty ? shown : sortChainsNewestFirst([...newChains, ...shown]);
+    return (
+      feed: ShownFeed(
+        shown: mergedShown,
+        held: held,
+        hashes: hashes,
+        positions: mergedPositions,
+        generation: rebuilt.generation,
+      ),
+      fellBackToLatest: false,
+    );
   }
 
   /// Adds the next [page] of [hash], unless the list was built again since it was asked at [askedAt].
@@ -100,6 +150,13 @@ class ShownFeed {
     positions: positions ?? this.positions,
     generation: generation,
   );
+}
+
+/// Keeps [existing] when [incoming] was trimmed or replaced with a newer frontier.
+ChunkPosition _keepOlderPosition(ChunkPosition? existing, ChunkPosition incoming) {
+  if (existing == null || existing.oldest == null) return incoming;
+  if (incoming.oldest == null || incoming.oldest!.isAfter(existing.oldest!)) return existing;
+  return incoming;
 }
 
 /// The newest frontier among the chunks that still have pages: no post older than it shows.

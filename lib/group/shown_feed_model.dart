@@ -113,19 +113,30 @@ class ShownFeedModel extends Store<ShownFeedView> {
   }
 
   /// Builds the list again from the cache, with no request.
-  Future<void> rebuild() async {
+  /// When [preservePosition] is true, already-shown posts and older pagination cursors are preserved whenever
+  /// the refreshed cache overlaps the current list; returns `fellBackToLatest: true` only on a complete gap.
+  Future<({bool fellBackToLatest})> rebuild({bool preservePosition = false}) async {
     final ticket = ++_rebuilds;
     final told = <String>[];
     _toldDuringReads.add(told);
+    var fellBackToLatest = false;
     try {
       final cached = await cache.cachedPagesByChunk(feed.hashes);
       final unrelated = await cache.chunksWithUnrelatedPosts(feed.hashes);
       // Only the latest rebuild shows, the one started after the others
-      if (_destroyed || ticket != _rebuilds) return;
+      if (_destroyed || ticket != _rebuilds) return (fellBackToLatest: false);
+      final ShownFeed nextFeed;
+      if (preservePosition) {
+        final result = feed.rebuildPreservingPosition(cached);
+        nextFeed = result.feed;
+        fellBackToLatest = result.fellBackToLatest;
+      } else {
+        nextFeed = feed.rebuild(cached);
+      }
       // A new list drops the error at the bottom of the old one
       update(
         ShownFeedView(
-          feed.rebuild(cached),
+          nextFeed,
           loadingMore: state.loadingMore,
           hasUnrelatedPosts: unrelated.isNotEmpty,
           filters: state.filters,
@@ -138,6 +149,7 @@ class ShownFeedModel extends Store<ShownFeedView> {
     }
     // A write told during the read may have missed it: an empty list tries again
     if (told.any(_fills)) unawaited(rebuild());
+    return (fellBackToLatest: fellBackToLatest);
   }
 
   /// Follows the chunks the feed is made of now, without removing a post from the list.

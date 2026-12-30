@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:dart_twitter_api/twitter_api.dart' show User;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
@@ -9,6 +10,7 @@ import 'package:quax/catcher/exceptions.dart';
 import 'package:quax/client/client.dart';
 import 'package:quax/constants.dart';
 import 'package:quax/group/feed_cache.dart';
+import 'package:quax/group/feed_chunk.dart';
 import 'package:quax/group/feed_refresh_controller.dart';
 import 'package:quax/group/feed_scroll_controller.dart';
 import 'package:quax/group/feed_tweet_list.dart';
@@ -28,6 +30,7 @@ import 'package:quax/ui/errors.dart';
 import '../fixtures.dart';
 import '../helpers/recording_feed_cache.dart';
 import '../helpers/regulated_fetch.dart';
+import '../subscriptions/fixtures.dart';
 import '../tweet/pump_tweets.dart';
 import '../ui/fake_images.dart';
 import '../ui/pump_app.dart';
@@ -97,6 +100,7 @@ class _PulledRefresh extends BackgroundRefreshModel {
 Future<ShownFeedModel> _show(
   WidgetTester tester,
   _Cache cache, {
+  List<FeedChunk>? chunks,
   List<Uri>? sent,
   int status = 200,
   Map<String, dynamic> prefs = const {},
@@ -111,7 +115,7 @@ Future<ShownFeedModel> _show(
   final scrollController = scroll ?? FeedScrollController();
   final model = ShownFeedModel(
     cache: cache,
-    chunks: [flutterDevChunk],
+    chunks: chunks ?? [flutterDevChunk],
     onAuthors: (_) {},
     send: (uri) async {
       sent?.add(uri);
@@ -620,5 +624,149 @@ void main() {
 
     expect(find.byType(ErrorCard, skipOffstage: false), findsOneWidget,
         reason: 'A pull without account would seem to do nothing');
+  });
+
+  group('Keep reading position on refresh regressions', () {
+    final baseTime = DateTime.utc(2026, 12, 29, 12, 0);
+
+    TweetChain syntheticChain(String id, int minutesAgo) => TweetChain(
+      id: id,
+      tweets: [
+        TweetWithCard()
+          ..idStr = id
+          ..text = 'Synthetic post $id'
+          ..fullText = 'Synthetic post $id'
+          ..displayTextRange = [0, 'Synthetic post $id'.length]
+          ..retweetCount = 0
+          ..quoteCount = 0
+          ..favoriteCount = 0
+          ..replyCount = 0
+          ..user = (User()
+            ..idStr = 'u1'
+            ..screenName = 'tester'
+            ..name = 'Tester')
+          ..createdAt = baseTime.subtract(Duration(minutes: minutesAgo)),
+      ],
+      isPinned: false,
+    );
+
+    Finder chainFinder(String id) => find.byWidgetPredicate((w) => w is TweetConversation && w.id == id);
+
+    testWidgets('Should preserve scrolled reading post when anchor starts at 0 and app-bar refresh is tapped', (
+      tester,
+    ) async {
+      final button = FeedRefreshController();
+      final initial = [for (var i = 0; i < 15; i++) syntheticChain('p$i', i + 5)];
+      final cache = _Cache(_cached(initial));
+      await _show(tester, cache, refreshButton: button);
+
+      // Scroll down while anchor is still 0 (not reopened from initialTopItem).
+      await tester.drag(find.byType(CustomScrollView), const Offset(0, -600));
+      await _settle(tester);
+      final viewportTop = tester.getTopLeft(find.byType(CustomScrollView)).dy;
+      final coveringBefore = tester
+          .widgetList<TweetConversation>(find.byType(TweetConversation))
+          .map((w) => (id: w.id, rect: tester.getRect(find.byWidget(w))))
+          .firstWhere((item) => item.rect.top <= viewportTop && item.rect.bottom > viewportTop);
+      expect(coveringBefore.id, isNot('p0'), reason: 'User must have scrolled past the first post');
+
+      final refreshed = [syntheticChain('n1', 1), syntheticChain('n2', 2), ...initial];
+      cache.pages = _cached(refreshed);
+      unawaited(button.refresh());
+      await _settle(tester);
+
+      final topAfter = tester.getTopLeft(chainFinder(coveringBefore.id)).dy;
+      expect(
+        topAfter,
+        closeTo(coveringBefore.rect.top, 2.0),
+        reason: 'Refreshing from the app-bar button with anchor == 0 must keep the covering post stationary',
+      );
+      expect(find.text('2 new posts above'), findsOneWidget, reason: 'Pill should report the two prepended posts');
+    });
+
+    testWidgets('Should keep reading anchor past 100 posts when cache trims oldest pages on refresh', (tester) async {
+      final button = FeedRefreshController();
+      final initial = [for (var i = 0; i < 120; i++) syntheticChain('p$i', i + 10)];
+      final cache = _Cache(_cached(initial));
+      await _show(tester, cache, refreshButton: button, initialTopItem: 'p110');
+      final topBefore = tester.getTopLeft(chainFinder('p110')).dy;
+
+      // Simulate FeedCache._trimToMaxPosts dropping p80..p119 after refresh.
+      final trimmed = [syntheticChain('n0', 1), ...initial.take(80)];
+      cache.pages = _cached(trimmed, cursor: 'cursor-after-p79');
+      unawaited(button.refresh());
+      await _settle(tester);
+
+      expect(chainFinder('p110'), findsOneWidget, reason: 'Anchor p110 must not vanish when cache trims past 100 posts');
+      expect(
+        tester.getTopLeft(chainFinder('p110')).dy,
+        closeTo(topBefore, 2.0),
+        reason: 'Anchor p110 should remain stationary on screen',
+      );
+      expect(find.text('1 new post above'), findsOneWidget, reason: 'Pill should report the single new post above');
+    });
+
+    testWidgets('Should keep anchor from chunk B when refreshing chunk A jumps frontier forward', (tester) async {
+      final chunkA = SharedSearchFeedChunk([account('alice')], includeReplies: true, includeRetweets: true);
+      final chunkB = SharedSearchFeedChunk([account('bob')], includeReplies: true, includeRetweets: true);
+      final button = FeedRefreshController();
+      final cache = _Cache({
+        chunkA.hash: [
+          CachedPage([syntheticChain('a10', 10), syntheticChain('a300', 300)], 'a-old'),
+        ],
+        chunkB.hash: [
+          CachedPage([syntheticChain('b20', 20), syntheticChain('b240', 240)], 'b-old'),
+        ],
+      });
+      await _show(
+        tester,
+        cache,
+        chunks: [chunkA, chunkB],
+        refreshButton: button,
+        initialTopItem: 'b240',
+      );
+      final topBefore = tester.getTopLeft(chainFinder('b240')).dy;
+
+      // Chunk A refreshes with newer disjoint posts whose oldest is 5 min ago (would squeeze b240 into held).
+      cache.pages = {
+        chunkA.hash: [
+          CachedPage([syntheticChain('a1', 1), syntheticChain('a5', 5)], 'a-fresh'),
+        ],
+        chunkB.hash: cache.pages[chunkB.hash]!,
+      };
+      unawaited(button.refresh());
+      await _settle(tester);
+
+      expect(chainFinder('b240'), findsOneWidget, reason: 'b240 must stay visible instead of being squeezed into held');
+      expect(
+        tester.getTopLeft(chainFinder('b240')).dy,
+        closeTo(topBefore, 2.0),
+        reason: 'Anchor b240 should remain stationary on screen',
+      );
+      expect(find.text('2 new posts above'), findsOneWidget, reason: 'Two new posts from chunk A appeared above');
+    });
+
+    testWidgets('Should jump to latest with a visible notice when refresh has zero overlap', (tester) async {
+      final button = FeedRefreshController();
+      final initial = [for (var i = 0; i < 10; i++) syntheticChain('old$i', 100 + i)];
+      final cache = _Cache(_cached(initial));
+      await _show(tester, cache, refreshButton: button, initialTopItem: 'old5');
+
+      final fresh = [for (var i = 0; i < 10; i++) syntheticChain('fresh$i', i + 1)];
+      cache.pages = _cached(fresh, cursor: 'fresh-cursor');
+      unawaited(button.refresh());
+      await _settle(tester);
+
+      expect(
+        tester.getTopLeft(chainFinder('fresh0')).dy,
+        tester.getTopLeft(find.byType(CustomScrollView)).dy + 4,
+        reason: 'Disjoint refresh must reset to the newest post at the top',
+      );
+      expect(
+        find.text('Jumped to latest posts'),
+        findsOneWidget,
+        reason: 'Falling back to latest on a gap must show a clear user-visible SnackBar',
+      );
+    });
   });
 }

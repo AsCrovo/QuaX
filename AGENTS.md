@@ -29,9 +29,9 @@
 | 分组过滤菜单 | `lib/group/_settings.dart` | `showFeedSettings()` 分区展示「即时显示筛选」（仅含图片 / 隐藏转帖 / 已隐藏转帖的用户）与「拉取选项（X API）」（含原生 `include_retweets`） |
 | 用户主页 | `lib/profile/profile.dart` / `lib/profile/_tweets.dart` | 简介下方提供「隐藏 TA 的转帖 / 已隐藏 TA 的转帖」切换芯片；`Tweets` / `Replies` tab 复用 `TweetFeedController` + `PaginatedTweetList` 过滤并支持有界 5 页补拉 |
 | 推文卡片菜单 | `lib/tweet/tweet.dart` | 纯转帖在更多菜单中提供一键「隐藏 @xxx 的转帖 / 恢复显示 @xxx 的转帖」（按外层转发者 `this.tweet.user` 识别） |
-| 分组数据模型 | `lib/group/shown_feed_model.dart` | `ShownFeedView.visiblePosts` 纯投影（`FeedFilterOptions`）与有界 `loadMore()` |
-| 分组列表 UI | `lib/group/feed_tweet_list.dart` | 切换任意过滤项时重置滚动锚点，区分暂停上限与真到底并展示对应文案 |
-| 通用分页列表 | `lib/tweet/paginated_tweet_list.dart` | `TweetFeedController` 保留 `_rawItems`，支持瞬时切换 `filters` 与 `resumeFilteredLoad()`，以及刷新保位前置合并去重 |
+| 分组数据模型 | `lib/group/shown_feed_model.dart` | `ShownFeedView.visiblePosts` 纯投影（`FeedFilterOptions`）、有界 `loadMore()`，以及 `rebuild(preservePosition: true)` 保位合并（防 100 条缓存裁剪与多分片前沿挤出锚点） |
+| 分组列表 UI | `lib/group/feed_tweet_list.dart` | 切换任意过滤项时重置滚动锚点，区分暂停上限与真到底并展示对应文案；断层无重叠回退时弹出 `refresh_jumped_to_latest` 提示 |
+| 通用分页列表 | `lib/tweet/paginated_tweet_list.dart` | `TweetFeedController` 保留 `_rawItems`，支持瞬时切换 `filters` 与 `resumeFilteredLoad()`、刷新保位前置合并去重，以及非 `.separated` 的 `PagedSliverList`（保证子节点索引与 `items` 1:1 对齐） |
 | 刷新保位核心 | `lib/tweet/refresh_scroll_anchor.dart` | `readKeepScrollOnRefresh`（默认 `true`）、`readNewPostsPillTimeoutSeconds`（默认 `5`，`0` 不自动消失）、`ScrollAnchorSnapshot`、`resolveRefreshAnchor`（返回 `unseenNewIds`）、`NewPostsTracker`（滑动严格只减不增）、`prependMergeChains` 纯函数 |
 | 新帖胶囊与开关 | `lib/tweet/new_posts_pill.dart` | `KeepScrollOnRefreshSwitch`、`NewPostsPillTimeoutPref`（设置页与分组菜单共用）与 `NewPostsPill`（`AnimationController` 驱动自动消失淡出 + 实时剩余数量） |
 | 按天核心逻辑 | `lib/tweet/date_filter.dart` | 本地日归类/索引/跳转匹配、`DateFilterStore` / `SavedDateBasisStore`（纯内存态，不持久化）、`DateJumpController`、UTC±1 单日搜索区间、476 字符重打包 `GroupDaySearchSource` / `ListDaySearchSource` / `ProfileDaySearchSource`、早停判断 |

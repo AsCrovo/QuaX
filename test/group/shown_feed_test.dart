@@ -139,4 +139,140 @@ void main() {
       'b10',
     ], reason: 'Chunk a set the frontier; without it, b10 shows under the posts already listed');
   });
+
+  group('rebuildPreservingPosition()', () {
+    TweetChain postWithId(String id, int minutesAgo) => TweetChain(
+      id: id,
+      tweets: [
+        TweetWithCard()
+          ..idStr = id
+          ..createdAt = _now.subtract(Duration(minutes: minutesAgo)),
+      ],
+      isPinned: false,
+    );
+
+    test('Should keep older shown posts and bottom cursor when cache was trimmed past 100 posts', () {
+      final initialPages = [
+        for (var i = 0; i < 6; i++)
+          CachedPage([for (var j = 0; j < 20; j++) postWithId('p${i * 20 + j}', i * 20 + j + 1)], 'cursor-$i'),
+      ];
+      final feed = const ShownFeed(hashes: {'a'}).rebuild({'a': initialPages});
+      expect(feed.shown, hasLength(120), reason: 'User loaded 120 posts before refreshing');
+
+      final trimmedCache = {
+        'a': [
+          CachedPage([postWithId('new-0', 0), ...List.generate(19, (j) => postWithId('p$j', j + 1))], 'fresh-0'),
+          for (var i = 1; i < 4; i++)
+            CachedPage([for (var j = 0; j < 20; j++) postWithId('p${i * 20 + j}', i * 20 + j + 1)], 'cursor-$i'),
+        ],
+      };
+
+      final result = feed.rebuildPreservingPosition(trimmedCache);
+
+      expect(result.fellBackToLatest, isFalse, reason: 'Refreshed cache overlaps the existing timeline');
+      expect(result.feed.shown, hasLength(121), reason: 'New post prepends while all 120 existing posts stay intact');
+      expect(result.feed.shown.first.id, 'new-0', reason: 'The newly arrived post is at the top');
+      expect(
+        result.feed.shown.any((chain) => chain.id == 'p110'),
+        isTrue,
+        reason: 'Reading anchor past the 100-post cache trim cap must survive refresh',
+      );
+      expect(result.feed.shown.map((c) => c.id).toSet().length, 121, reason: 'No duplicate chains should be created');
+      expect(result.feed.positions['a']?.cursor, 'cursor-5', reason: 'Older pagination cursor must be preserved');
+    });
+
+    test('Should not squeeze another chunk anchor into held when refreshed chunk jumps to a newer frontier', () {
+      final initialCache = {
+        'a': [
+          CachedPage([postWithId('a10', 10), postWithId('a300', 300)], 'a-old'),
+        ],
+        'b': [
+          CachedPage([postWithId('b20', 20), postWithId('b240', 240)], 'b-old'),
+        ],
+      };
+      final feed = const ShownFeed(hashes: {'a', 'b'}).rebuild(initialCache);
+      expect(_ids(feed.shown), ['a10', 'b20', 'b240'], reason: 'b240 is visible before refresh');
+
+      // Chunk a returns a disjoint newer first page whose oldest post is only 5 minutes ago.
+      final refreshedCache = {
+        'a': [
+          CachedPage([postWithId('a1', 1), postWithId('a5', 5)], 'a-fresh'),
+        ],
+        'b': initialCache['b']!,
+      };
+
+      final result = feed.rebuildPreservingPosition(refreshedCache);
+
+      expect(result.fellBackToLatest, isFalse, reason: 'Chunk b still overlaps the currently shown timeline');
+      expect(
+        _ids(result.feed.shown),
+        ['a1', 'a5', 'a10', 'b20', 'b240'],
+        reason: 'Chunk a newer frontier must not push b240 into held during position-preserving refresh',
+      );
+      expect(result.feed.positions['a']?.cursor, 'a-old', reason: 'Chunk a keeps its older cursor for paging');
+    });
+
+    test('Should signal fellBackToLatest when refreshed cache has zero overlap with shown timeline', () {
+      final feed = const ShownFeed(hashes: {'a'}).rebuild({
+        'a': [
+          CachedPage([postWithId('old1', 100), postWithId('old2', 120)], 'old-cursor'),
+        ],
+      });
+      final disjointCache = {
+        'a': [
+          CachedPage([postWithId('fresh1', 1), postWithId('fresh2', 2)], 'fresh-cursor'),
+        ],
+      };
+
+      final result = feed.rebuildPreservingPosition(disjointCache);
+
+      expect(result.fellBackToLatest, isTrue, reason: 'Completely disjoint cache must signal fallback to latest');
+      expect(_ids(result.feed.shown), ['fresh1', 'fresh2'], reason: 'Fallback replaces shown with the fresh cache');
+    });
+
+    test('Should keep existing shown posts when refreshed cache is unexpectedly empty', () {
+      final feed = const ShownFeed(hashes: {'a'}).rebuild({
+        'a': [
+          CachedPage([postWithId('old1', 10)], 'old-cursor'),
+        ],
+      });
+
+      final result = feed.rebuildPreservingPosition({'a': const []});
+
+      expect(result.fellBackToLatest, isFalse, reason: 'Empty cache must not discard what the user is reading');
+      expect(_ids(result.feed.shown), ['old1'], reason: 'Existing posts stay intact');
+    });
+
+    test('Should deduplicate existing conversation posts and prepend new reply', () {
+      TweetChain conv(String id, List<String> tweetIds, int minutesAgo) => TweetChain(
+        id: id,
+        tweets: [
+          for (final tid in tweetIds)
+            TweetWithCard()
+              ..idStr = tid
+              ..createdAt = _now.subtract(Duration(minutes: minutesAgo)),
+        ],
+        isPinned: false,
+      );
+      final feed = const ShownFeed(hashes: {'a'}).rebuild({
+        'a': [
+          CachedPage([conv('c1', ['t1'], 10)], 'cursor'),
+        ],
+      });
+      final refreshed = {
+        'a': [
+          CachedPage([conv('c1', ['t2', 't1'], 2)], 'cursor'),
+        ],
+      };
+
+      final result = feed.rebuildPreservingPosition(refreshed);
+
+      expect(result.fellBackToLatest, isFalse, reason: 'Shared tweet t1 overlaps the existing conversation');
+      expect(
+        result.feed.shown.map((chain) => chain.tweets.map((t) => t.idStr).toList()).toList(),
+        [['t2'], ['t1']],
+        reason: 'Only the unseen reply t2 is prepended while t1 stays where it was',
+      );
+    });
+  });
 }

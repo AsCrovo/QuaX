@@ -1,5 +1,13 @@
 [
   {
+    "version": "5.1.1",
+    "notes": [
+      "Fixed refresh jumping back to the latest posts with Keep reading position on refresh enabled in Groups and Following when reading past the 100-post cache trim cap or when a refreshed chunk moved the multi-chunk frontier forward",
+      "Added a clear Jumped to latest posts notice when a group/following refresh has zero overlap with the currently shown timeline instead of silently jumping",
+      "Fixed PaginatedTweetList (For you, Lists, Communities, Profile Tweets/Replies) using PagedSliverList.separated child indices during refresh anchor capture, which caused 2x index jumps or jumping back to index 0 past halfway down the list"
+    ]
+  },
+  {
     "version": "5.1.0",
     "notes": [
       "Added Jump to day and Only this day dual-mode date browsing (zero network requests for loaded posts, in-memory only so restarting always restores the full timeline) across Groups, Following, For you, Lists, Communities, Profile Tweets/Replies, and Saved/Liked",

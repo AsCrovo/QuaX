@@ -922,7 +922,7 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
     );
   }
 
-  Widget _separatedItem(List<TweetChain> items, int index, {int anchor = 0}) {
+  Widget _separatedItem(List<TweetChain> items, int index, {int anchor = 0, TweetChain? chain}) {
     // Keep the anchor post flush at the viewport top by putting its day divider at the end of item anchor - 1.
     final leadingDay = widget.showDaySeparators &&
             !(anchor > 0 && index == anchor) &&
@@ -938,7 +938,7 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
     return Column(
       children: [
         if (leadingDay != null) DaySeparatorHeader(day: leadingDay),
-        _buildChain(items[index]),
+        _buildChain(chain ?? items[index]),
         if (index < items.length - 1) const TweetSeparator(),
         if (trailingAnchorDay != null) DaySeparatorHeader(day: trailingAnchorDay),
       ],
@@ -1018,21 +1018,23 @@ class _PaginatedTweetListState extends State<PaginatedTweetList> {
     return Center(child: Text(widget.emptyMessage));
   }
 
-  Widget _pagedList(PagingState<int, TweetChain> state, NextPageCallback fetchNextPage) =>
-      PagedSliverList<int, TweetChain>.separated(
-        state: state,
-        fetchNextPage: fetchNextPage,
-        separatorBuilder: (_, _) => const TweetSeparator(),
-        addAutomaticKeepAlives: false,
-        builderDelegate: pagedBuilderDelegate(
-          itemBuilder: (context, chain, index) => _buildChain(chain),
-          firstPageSkeleton: const TweetsSkeletonPage(),
-          newPageSkeleton: const NextTweetsSkeleton(),
-          firstPageErrorPrefix: widget.firstPageErrorPrefix,
-          newPageErrorPrefix: widget.newPageErrorPrefix,
-          errorScreenName: widget.errorScreenName,
-          onRetry: fetchNextPage,
-          empty: _emptyWidget(),
-        ),
-      );
+  // Use a non-separated PagedSliverList so RenderSliverMultiBoxAdaptor child indices stay 1:1 with items.
+  Widget _pagedList(PagingState<int, TweetChain> state, NextPageCallback fetchNextPage) {
+    final items = state.items;
+    return PagedSliverList<int, TweetChain>(
+      state: state,
+      fetchNextPage: fetchNextPage,
+      addAutomaticKeepAlives: false,
+      builderDelegate: pagedBuilderDelegate(
+        itemBuilder: (context, chain, index) => _separatedItem(items, index, anchor: 0, chain: chain),
+        firstPageSkeleton: const TweetsSkeletonPage(),
+        newPageSkeleton: const NextTweetsSkeleton(),
+        firstPageErrorPrefix: widget.firstPageErrorPrefix,
+        newPageErrorPrefix: widget.newPageErrorPrefix,
+        errorScreenName: widget.errorScreenName,
+        onRetry: fetchNextPage,
+        empty: _emptyWidget(),
+      ),
+    );
+  }
 }
