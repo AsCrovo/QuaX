@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:quax/constants.dart';
 import 'package:quax/generated/l10n.dart';
 import 'package:pref/pref.dart';
+import 'package:quax/group/refresh/full_refresh_banner.dart';
 import 'package:quax/settings/_tweet_actions.dart';
 import 'package:quax/tweet/new_posts_pill.dart';
 import 'package:quax/tweet/tweet_actions.dart';
@@ -71,6 +72,9 @@ class SettingsPostsFragment extends StatelessWidget {
           ),
           const LabeledPref(
             child: KeepScrollOnRefreshSwitch(),
+          ),
+          const LabeledPref(
+            child: RefreshAllChunksSwitch(),
           ),
           const LabeledPref(
             child: NewPostsPillTimeoutPref(),

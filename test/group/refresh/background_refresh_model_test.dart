@@ -17,6 +17,7 @@ import 'package:quax/group/feed_chunk.dart';
 import 'package:quax/group/feed_chunks_changed.dart';
 import 'package:quax/group/refresh/background_refresh_model.dart';
 import 'package:quax/group/refresh/background_refresh_pacer.dart';
+import 'package:quax/group/refresh/full_refresh_progress.dart';
 import 'package:quax/group/refresh/shown_feed_id.dart';
 import 'package:quax/user.dart';
 
@@ -1548,4 +1549,227 @@ void main() {
       );
     });
   });
+
+  group('Serial full-chunk refresh', () {
+    test('Should refresh all chunks strictly serially, emit live progress, and pause background loop', () {
+      fakeAsync((async) {
+        var inFlight = 0;
+        var maxInFlight = 0;
+        final loop = _startLoop(
+          async,
+          refreshOnOpen: true,
+          state: AppLifecycleState.resumed,
+          feeds: {
+            followingFeedId: [_a, _b, _fresh],
+          },
+          times: {
+            _a.hash: _refreshedAgo(const Duration(minutes: 5)),
+            _b.hash: _refreshedAgo(const Duration(minutes: 3)),
+            _fresh.hash: _refreshedAgo(const Duration(minutes: 1)),
+          },
+          answer: (_, _) async {
+            inFlight++;
+            maxInFlight = max(maxInFlight, inFlight);
+            await Future<void>.delayed(const Duration(milliseconds: 200));
+            inFlight--;
+            return xResponse(200, body: _posts, remaining: 40, resetIn: const Duration(minutes: 15));
+          },
+        );
+        final updates = <FullRefreshProgress>[];
+        final completed = <int>[];
+        late FullRefreshProgress result;
+        loop.model
+            .refreshAllChunks(
+              {_a.hash, _b.hash, _fresh.hash},
+              onProgress: updates.add,
+              onChunkCompleted: (p) async => completed.add(p.completedChunks),
+            )
+            .then((value) => result = value);
+
+        async.flushMicrotasks();
+        expect(loop.model.isFullRefreshRunning, isTrue, reason: 'Manual full refresh marks itself running');
+
+        async.elapse(const Duration(seconds: 40));
+
+        expect(maxInFlight, 1, reason: 'Chunks must never be fetched concurrently');
+        expect(loop.askedChunks, [_a.hash, _b.hash, _fresh.hash], reason: 'All chunks refreshed in priority order');
+        expect(completed, [1, 2, 3], reason: 'Completion callback fires after each chunk');
+        expect(result.stopReason, FullRefreshStopReason.completed, reason: 'All chunks succeeded');
+        expect(result.completedChunks, 3, reason: 'Completed count matches total chunks');
+        expect(loop.model.isFullRefreshRunning, isFalse, reason: 'Flag clears after completion');
+        expect(updates.first.isRunning, isTrue, reason: 'Initial progress snapshot reports running');
+        expect(updates.last.isRunning, isFalse, reason: 'Final progress snapshot reports stopped');
+      });
+    });
+
+    test('Should stop gracefully on cancel after the in-flight chunk finishes', () {
+      fakeAsync((async) {
+        final gate = Completer<http.Response>();
+        final token = RefreshCancelToken();
+        var callCount = 0;
+        final loop = _startLoop(
+          async,
+          refreshOnOpen: true,
+          state: AppLifecycleState.paused,
+          feeds: {
+            followingFeedId: [_a, _b, _fresh],
+          },
+          answer: (_, _) {
+            callCount++;
+            return callCount == 1 ? gate.future : xResponse(200, body: _posts);
+          },
+        );
+        late FullRefreshProgress result;
+        loop.model
+            .refreshAllChunks({_a.hash, _b.hash, _fresh.hash}, cancelToken: token)
+            .then((value) => result = value);
+
+        async.flushMicrotasks();
+        expect(loop.askedChunks, [_a.hash], reason: 'First chunk request is in flight');
+
+        token.cancel();
+        gate.complete(xResponse(200, body: _posts));
+        async.elapse(const Duration(seconds: 20));
+
+        expect(loop.askedChunks, [_a.hash], reason: 'Second chunk must not be sent after cancel');
+        expect(result.completedChunks, 1, reason: 'Completed in-flight chunk is preserved');
+        expect(result.stopReason, FullRefreshStopReason.cancelled, reason: 'Stop reason reports cancelled');
+        expect(result.failedOrRateLimited, isFalse, reason: 'Cancel is not flagged as failure');
+      });
+    });
+
+    test('Should abort immediately on HTTP 429 and preserve completed chunks', () {
+      fakeAsync((async) {
+        var callCount = 0;
+        final loop = _startLoop(
+          async,
+          refreshOnOpen: true,
+          state: AppLifecycleState.paused,
+          feeds: {
+            followingFeedId: [_a, _b, _fresh],
+          },
+          answer: (_, _) {
+            callCount++;
+            return callCount == 2
+                ? xResponse(429, remaining: 0, resetIn: const Duration(minutes: 15))
+                : xResponse(200, body: _posts, remaining: 30, resetIn: const Duration(minutes: 15));
+          },
+        );
+        late FullRefreshProgress result;
+        loop.model.refreshAllChunks({_a.hash, _b.hash, _fresh.hash}).then((value) => result = value);
+
+        async.elapse(const Duration(seconds: 30));
+
+        expect(loop.askedChunks, [_a.hash, _b.hash], reason: 'Third chunk must not be sent after 429');
+        expect(result.completedChunks, 1, reason: 'First chunk remains completed and cached');
+        expect(result.stopReason, FullRefreshStopReason.rateLimited, reason: '429 stops with rateLimited reason');
+        expect(result.failedOrRateLimited, isTrue, reason: '429 sets failedOrRateLimited');
+        expect(loop.cache.firstPages, hasLength(1), reason: 'Only chunk A was written to cache');
+      });
+    });
+
+    test('Should stop proactively when remaining credits reach reservedCredits', () {
+      fakeAsync((async) {
+        final loop = _startLoop(
+          async,
+          refreshOnOpen: true,
+          state: AppLifecycleState.paused,
+          feeds: {
+            followingFeedId: [_a, _b, _fresh],
+          },
+          answer: (_, _) => xResponse(
+            200,
+            body: _posts,
+            remaining: reservedCredits,
+            resetIn: const Duration(minutes: 15),
+          ),
+        );
+        late FullRefreshProgress result;
+        loop.model.refreshAllChunks({_a.hash, _b.hash, _fresh.hash}).then((value) => result = value);
+
+        async.elapse(const Duration(seconds: 30));
+
+        expect(loop.askedChunks, [_a.hash], reason: 'Stops before sending next chunk once quota hits reserve');
+        expect(result.completedChunks, 1, reason: 'First chunk succeeded before hitting reserve');
+        expect(result.stopReason, FullRefreshStopReason.rateLimited, reason: 'Reserve protection stops as rateLimited');
+      });
+    });
+
+    test('Should abort immediately on network error and preserve completed chunks', () {
+      fakeAsync((async) {
+        var callCount = 0;
+        final loop = _startLoop(
+          async,
+          refreshOnOpen: true,
+          state: AppLifecycleState.paused,
+          feeds: {
+            followingFeedId: [_a, _b, _fresh],
+          },
+          answer: (_, _) {
+            callCount++;
+            if (callCount == 2) throw const SocketException('offline');
+            return xResponse(200, body: _posts);
+          },
+        );
+        late FullRefreshProgress result;
+        loop.model.refreshAllChunks({_a.hash, _b.hash, _fresh.hash}).then((value) => result = value);
+
+        async.elapse(const Duration(seconds: 30));
+
+        expect(loop.askedChunks, [_a.hash, _b.hash], reason: 'Third chunk must not be sent after network error');
+        expect(result.completedChunks, 1, reason: 'First chunk stays preserved');
+        expect(result.stopReason, FullRefreshStopReason.error, reason: 'SocketException stops with error reason');
+        expect(result.failedOrRateLimited, isTrue, reason: 'Error sets failedOrRateLimited');
+      });
+    });
+
+    test('Should reject re-entrant refreshAllChunks while another run is active', () {
+      fakeAsync((async) {
+        final gate = Completer<http.Response>();
+        final loop = _startLoop(
+          async,
+          refreshOnOpen: true,
+          state: AppLifecycleState.paused,
+          feeds: {
+            followingFeedId: [_a, _b],
+          },
+          answer: (_, _) => gate.future,
+        );
+        final first = loop.model.refreshAllChunks({_a.hash, _b.hash});
+        async.flushMicrotasks();
+        final second = awaitResultSync(loop.model.refreshAllChunks({_a.hash, _b.hash}), async);
+
+        expect(second.totalChunks, 0, reason: 'Re-entrant call must not start a second loop');
+        expect(second.stopReason, FullRefreshStopReason.cancelled, reason: 'Rejected call exits cleanly');
+
+        gate.complete(xResponse(200, body: _posts));
+        async.elapse(const Duration(seconds: 30));
+        awaitExpect(first, async, (r) => expect(r.completedChunks, 2, reason: 'First loop finishes normally'));
+      });
+    });
+  });
+}
+
+T awaitResultSync<T>(Future<T> future, FakeAsync async) {
+  late T value;
+  var done = false;
+  future.then((v) {
+    value = v;
+    done = true;
+  });
+  async.flushMicrotasks();
+  expect(done, isTrue, reason: 'Expected synchronous completion inside FakeAsync');
+  return value;
+}
+
+void awaitExpect<T>(Future<T> future, FakeAsync async, void Function(T value) check) {
+  late T value;
+  var done = false;
+  future.then((v) {
+    value = v;
+    done = true;
+  });
+  async.flushMicrotasks();
+  expect(done, isTrue, reason: 'Expected future to complete before assertion');
+  check(value);
 }

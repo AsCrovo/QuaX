@@ -19,6 +19,7 @@ import 'package:quax/group/feed_chunks_changed.dart';
 import 'package:quax/group/refresh/background_refresh_pacer.dart';
 import 'package:quax/group/refresh/background_refresh_scheduler.dart';
 import 'package:quax/group/refresh/background_refresh_state.dart';
+import 'package:quax/group/refresh/full_refresh_progress.dart';
 import 'package:quax/group/refresh/refresh_errors.dart';
 import 'package:quax/group/refresh/shown_feed_id.dart';
 import 'package:quax/subscriptions/refreshed_profiles.dart';
@@ -42,8 +43,8 @@ class BackgroundRefreshModel extends Store<BackgroundRefreshState> {
   final void Function(Iterable<UserWithExtra> authors) onAuthors;
   final Random random;
 
-  /// The searches on their way, by chunk, telling whether X answered.
-  final Map<String, Future<bool>> _searches = {};
+  /// The searches on their way, by chunk, telling how X answered.
+  final Map<String, Future<_SearchOutcome>> _searches = {};
 
   /// The chunks whose search the user waits for, which then hears of a rate limit too.
   final Set<String> _awaitedByUser = {};
@@ -69,6 +70,11 @@ class BackgroundRefreshModel extends Store<BackgroundRefreshState> {
   Map<String, String> _logins = {};
   // Without account, one search is tried as a guest each time the app shows
   bool _guestSearchDue = false;
+  // Counts active manual full-chunk refreshes so the background loop pauses cleanly until done.
+  int _activeFullRefreshes = 0;
+
+  /// Whether a manual serial full-chunk refresh is currently running.
+  bool get isFullRefreshRunning => _activeFullRefreshes > 0;
 
   BackgroundRefreshModel({
     required this.cache,
@@ -177,6 +183,7 @@ class BackgroundRefreshModel extends Store<BackgroundRefreshState> {
   /// Refreshes one chunk of the shown feed, unless one was asked lately or X refuses every account. A feed of one chunk
   /// waits for the user to pull it, once it loaded.
   void _refreshIfLate() {
+    if (isFullRefreshRunning) return;
     final shown = _shownChunks.toList();
     if (!_running || accounts().isEmpty || !shown.any(_canLoad)) return;
     if (shown.length == 1 && _times[shown.single.hash]?.refreshedAt != null) return;
@@ -192,8 +199,115 @@ class BackgroundRefreshModel extends Store<BackgroundRefreshState> {
     final chunks = _chunks.where((chunk) => hashes.contains(chunk.hash));
     final onItsWay = chunks.firstWhereOrNull((chunk) => _searches.containsKey(chunk.hash));
     final hash = (onItsWay ?? chunksByPriority(chunks, _times, _now()).firstOrNull)?.hash;
-    return hash != null && await _awaitForUser(hash, () => _searches[hash] ?? _searchForUser(hash));
+    if (hash == null) return false;
+    final outcome = await _awaitForUser(hash, () => _searches[hash] ?? _searchForUser(hash));
+    return outcome == _SearchOutcome.succeeded;
   }
+
+  /// Refreshes all chunks of [hashes] strictly serially (one after another), honoring [RequestRegulator] pacing
+  /// and [reservedCredits]. Pauses background polling while active and stops gracefully on cancel, rate limit, or error.
+  Future<FullRefreshProgress> refreshAllChunks(
+    Set<String> hashes, {
+    RefreshCancelToken? cancelToken,
+    void Function(FullRefreshProgress progress)? onProgress,
+    Future<void> Function(FullRefreshProgress progress)? onChunkCompleted,
+  }) async {
+    if (isFullRefreshRunning) {
+      return FullRefreshProgress(totalChunks: 0, isRunning: false, stopReason: FullRefreshStopReason.cancelled);
+    }
+    if (!hashes.every(_chunksByHash.containsKey)) await _latestReload();
+    final ordered = chunksByPriority(
+      _chunks.where((chunk) => hashes.contains(chunk.hash)),
+      _times,
+      _now(),
+    );
+    if (ordered.isEmpty) {
+      final done = FullRefreshProgress(totalChunks: 0, isRunning: false, stopReason: FullRefreshStopReason.completed);
+      onProgress?.call(done);
+      return done;
+    }
+
+    _activeFullRefreshes++;
+    _timer?.cancel();
+    final estimator = FullRefreshEstimator();
+    final firstCooldown = _pendingCooldownForChunk(ordered.first);
+    var progress = estimator.start(ordered.length, pendingCooldown: firstCooldown, now: _now());
+    var stopReason = FullRefreshStopReason.completed;
+    onProgress?.call(progress);
+    try {
+      if (accounts().isEmpty) {
+        final outcome = await _runSingleFullRefreshChunk(ordered.first);
+        if (outcome == _SearchOutcome.succeeded) {
+          progress = estimator.recordCompleted(progress, elapsed: defaultEstimatedChunkDuration, now: _now());
+          await onChunkCompleted?.call(progress);
+        } else {
+          stopReason = outcome == _SearchOutcome.rateLimited
+              ? FullRefreshStopReason.rateLimited
+              : FullRefreshStopReason.error;
+        }
+      } else {
+        for (var i = 0; i < ordered.length; i++) {
+          if (cancelToken?.isCancelled ?? false) {
+            stopReason = FullRefreshStopReason.cancelled;
+            break;
+          }
+          final chunk = ordered[i];
+          final inFlight = _searches[chunk.hash];
+          final account = inFlight == null ? _accountForFullRefresh(chunk.endpoint) : null;
+          if (inFlight == null && account == null) {
+            stopReason = FullRefreshStopReason.rateLimited;
+            break;
+          }
+          if (i > 0 && inFlight == null) {
+            final cooldown = _pendingCooldown(account, chunk.endpoint);
+            if (cooldown > Duration.zero) {
+              progress = estimator.withPendingCooldown(progress, pendingCooldown: cooldown, now: _now());
+              onProgress?.call(progress);
+            }
+          }
+          final startedAt = _now();
+          final outcome = await _awaitForUser(
+            chunk.hash,
+            () => inFlight ?? _search(account!, _chunksByHash[chunk.hash]!, RequestOrigin.gesture),
+          );
+          final elapsed = _now().difference(startedAt);
+          if (outcome == _SearchOutcome.succeeded) {
+            final nextCooldown = i + 1 < ordered.length ? _pendingCooldownForChunk(ordered[i + 1]) : Duration.zero;
+            progress = estimator.recordCompleted(
+              progress,
+              elapsed: elapsed,
+              pendingCooldown: nextCooldown,
+              now: _now(),
+            );
+            onProgress?.call(progress);
+            await onChunkCompleted?.call(progress);
+            if (cancelToken?.isCancelled ?? false) {
+              stopReason = FullRefreshStopReason.cancelled;
+              break;
+            }
+          } else if (outcome == _SearchOutcome.rateLimited) {
+            stopReason = FullRefreshStopReason.rateLimited;
+            break;
+          } else {
+            stopReason = FullRefreshStopReason.error;
+            break;
+          }
+        }
+      }
+    } finally {
+      _activeFullRefreshes--;
+      if (!isFullRefreshRunning) {
+        _loopOpensAt = _now().add(normalRhythmFloor);
+        _scheduleLoop();
+      }
+    }
+    final finished = estimator.finish(progress, stopReason, now: _now());
+    onProgress?.call(finished);
+    return finished;
+  }
+
+  Future<_SearchOutcome> _runSingleFullRefreshChunk(RefreshChunk chunk) =>
+      _awaitForUser(chunk.hash, () => _searches[chunk.hash] ?? _searchAsGuest(_chunksByHash[chunk.hash]!));
 
   /// Reports `(total, remaining)` for [hashes], where `remaining` counts chunks not attempted within [lateAfter].
   ({int total, int remaining}) chunkRefreshProgress(Set<String> hashes) {
@@ -233,15 +347,39 @@ class BackgroundRefreshModel extends Store<BackgroundRefreshState> {
     _publish();
   }
 
-  Future<bool> _awaitForUser(String hash, Future<bool> Function() search) {
+  Future<_SearchOutcome> _awaitForUser(String hash, Future<_SearchOutcome> Function() search) {
     _awaitedByUser.add(hash);
     return search().whenComplete(() => _awaitedByUser.remove(hash));
   }
 
-  Future<bool> _searchForUser(String hash) {
+  Future<_SearchOutcome> _searchForUser(String hash) {
     final chunk = _chunksByHash[hash]!;
     final account = _accountFor(endpointOf(chunk));
     return account == null ? _searchAsGuest(chunk) : _search(account, chunk, RequestOrigin.gesture);
+  }
+
+  /// Picks an account with credits above [reservedCredits] for serial multi-chunk refresh, or null if exhausted.
+  Account? _accountForFullRefresh(String endpoint) {
+    AccountEndpoint of(Account account) => AccountEndpoint(account: accountKey(account), endpoint: endpoint);
+    final now = _now();
+    return AccountSelector(
+      accounts(),
+      hasCredit: (account) => backgroundMayUseCredit(fetch.status.limitOf(of(account), now)),
+      isRefused: (account) => fetch.status.isRefused(of(account), loginId: account.id),
+    ).pick(tried: const {});
+  }
+
+  Duration _pendingCooldownForChunk(RefreshChunk chunk) {
+    if (accounts().isEmpty) return Duration.zero;
+    final account = _accountForFullRefresh(chunk.endpoint);
+    return _pendingCooldown(account, chunk.endpoint);
+  }
+
+  Duration _pendingCooldown(Account? account, String endpoint) {
+    if (account == null) return Duration.zero;
+    final accountEndpoint = AccountEndpoint(account: accountKey(account), endpoint: endpoint);
+    final wait = fetch.regulator.earliestStart(accountEndpoint, RequestOrigin.gesture, _now()).difference(_now());
+    return wait.isNegative ? Duration.zero : wait;
   }
 
   /// The account to search with on a gesture: like any request of the user, one X refused only when no other is left.
@@ -264,20 +402,20 @@ class BackgroundRefreshModel extends Store<BackgroundRefreshState> {
   }
 
   /// Searches [chunk] as a guest, and tells when it fails that an account is needed.
-  Future<bool> _searchAsGuest(FeedChunk chunk) => _track(chunk, () async {
+  Future<_SearchOutcome> _searchAsGuest(FeedChunk chunk) => _track(chunk, () async {
     try {
       await _noteAnswer(chunk, await _firstPageOf(chunk, fetch.get));
       _guestError = null;
-      return true;
+      return _SearchOutcome.succeeded;
     } catch (_) {
       // An account added meanwhile makes the guest search pointless
       if (accounts().isEmpty) _guestError = NoAccountAvailableException();
-      return false;
+      return _SearchOutcome.failed;
     }
   });
 
-  /// Searches [chunk] with [account], and tells whether X answered.
-  Future<bool> _search(Account account, FeedChunk chunk, RequestOrigin origin) => _track(chunk, () async {
+  /// Searches [chunk] with [account], and tells how X answered.
+  Future<_SearchOutcome> _search(Account account, FeedChunk chunk, RequestOrigin origin) => _track(chunk, () async {
     var sent = fetch.lastSent;
     var reachedX = false;
     if (origin == RequestOrigin.gesture) _loopOpensAt = _now().add(normalRhythmFloor);
@@ -288,9 +426,9 @@ class BackgroundRefreshModel extends Store<BackgroundRefreshState> {
         return response;
       });
       await _noteAnswer(chunk, page);
-      return true;
+      return _SearchOutcome.succeeded;
     } on AccountGoneException {
-      return false;
+      return _SearchOutcome.failed;
     } catch (error) {
       final accountEndpoint = AccountEndpoint(account: accountKey(account), endpoint: endpointOf(chunk));
       // X may have got a request that timed out
@@ -301,12 +439,12 @@ class BackgroundRefreshModel extends Store<BackgroundRefreshState> {
           error is SessionRejectedException;
       if (attempted) _noteAttempt(chunk, error);
       _noteError(chunk, accountEndpoint, error, loginId: account.id, sent: sent);
-      return false;
+      return _isRateLimit(error) ? _SearchOutcome.rateLimited : _SearchOutcome.failed;
     }
   });
 
   /// Runs [search], the only one of [chunk] until it ends.
-  Future<bool> _track(FeedChunk chunk, Future<bool> Function() search) {
+  Future<_SearchOutcome> _track(FeedChunk chunk, Future<_SearchOutcome> Function() search) {
     final running = search();
     _searches[chunk.hash] = running;
     // The search took its turn before its first await: the loop now waits after it
@@ -386,7 +524,7 @@ class BackgroundRefreshModel extends Store<BackgroundRefreshState> {
   /// Plans the next request of the loop, unless the user would be idle by then: the next touch plans it again.
   void _scheduleLoop() {
     _timer?.cancel();
-    if (!_running || !_loaded) return;
+    if (!_running || !_loaded || isFullRefreshRunning) return;
     final plan = planNextRefresh(_refreshState(), random);
     if (plan == null || _isIdle(plan.start)) return;
     final wait = plan.start.difference(_now());
@@ -445,6 +583,8 @@ class BackgroundRefreshModel extends Store<BackgroundRefreshState> {
 
   DateTime _now() => fetch.now();
 }
+
+enum _SearchOutcome { succeeded, rateLimited, failed }
 
 bool _isRateLimit(Object error) =>
     error is RateLimitedException || (error is HttpException && error.statusCode == 429);

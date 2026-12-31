@@ -30,7 +30,8 @@
 | 用户主页 | `lib/profile/profile.dart` / `lib/profile/_tweets.dart` | 简介下方提供「隐藏 TA 的转帖 / 已隐藏 TA 的转帖」切换芯片；`Tweets` / `Replies` tab 复用 `TweetFeedController` + `PaginatedTweetList` 过滤并支持有界 5 页补拉 |
 | 推文卡片菜单 | `lib/tweet/tweet.dart` | 纯转帖在更多菜单中提供一键「隐藏 @xxx 的转帖 / 恢复显示 @xxx 的转帖」（按外层转发者 `this.tweet.user` 识别） |
 | 分组数据模型 | `lib/group/shown_feed_model.dart` | `ShownFeedView.visiblePosts` 纯投影（`FeedFilterOptions`）、有界 `loadMore()`，以及 `rebuild(preservePosition: true)` 保位合并（防 100 条缓存裁剪与多分片前沿挤出锚点） |
-| 分组列表 UI | `lib/group/feed_tweet_list.dart` | 切换任意过滤项时重置滚动锚点，区分暂停上限与真到底并展示对应文案；断层无重叠回退时弹出 `refresh_jumped_to_latest` 提示；多分片手动刷新仍按防封策略每次拉 1 片，且存在待更新分片时弹出 `refresh_chunks_progress` 进度提示 |
+| 分组列表 UI | `lib/group/feed_tweet_list.dart` | 切换任意过滤项时重置滚动锚点，区分暂停上限与真到底并展示对应文案；断层无重叠回退时弹出 `refresh_jumped_to_latest` 提示；默认开启全分片串行刷新时顶部展示非阻塞实时进度条、ETA 倒计时与取消按钮（单分片或关闭开关时保持每次拉 1 片行为） |
+| 全分片刷新进度 | `lib/group/refresh/full_refresh_progress.dart` / `lib/group/refresh/full_refresh_banner.dart` | `readRefreshAllChunks`（默认 `true`）、`RefreshCancelToken`、`FullRefreshProgress` / `FullRefreshEstimator`（EWMA 平滑 ETA + 监管器冷却叠加）、`RefreshAllChunksSwitch` 与 `AnimationController` 驱动的 `FullRefreshProgressBanner` |
 | 通用分页列表 | `lib/tweet/paginated_tweet_list.dart` | `TweetFeedController` 保留 `_rawItems`，支持瞬时切换 `filters` 与 `resumeFilteredLoad()`、刷新保位前置合并去重，以及非 `.separated` 的 `PagedSliverList`（保证子节点索引与 `items` 1:1 对齐） |
 | 刷新保位核心 | `lib/tweet/refresh_scroll_anchor.dart` | `readKeepScrollOnRefresh`（默认 `true`）、`readNewPostsPillTimeoutSeconds`（默认 `5`，`0` 不自动消失）、`ScrollAnchorSnapshot`、`resolveRefreshAnchor`（返回 `unseenNewIds`）、`NewPostsTracker`（滑动严格只减不增）、`prependMergeChains` 纯函数 |
 | 新帖胶囊与开关 | `lib/tweet/new_posts_pill.dart` | `KeepScrollOnRefreshSwitch`、`NewPostsPillTimeoutPref`（设置页与分组菜单共用）与 `NewPostsPill`（`AnimationController` 驱动自动消失淡出 + 实时剩余数量） |
@@ -58,6 +59,7 @@
   - `optionHideRepostsFeeds = 'feeds.hide_reposts'`
   - `optionMutedRepostUsers = 'feeds.muted_repost_users'`
   - `optionKeepScrollOnRefresh = 'feeds.keep_scroll_on_refresh'`（布尔，默认 `true`；关闭后恢复原生刷新跳顶）
+  - `optionRefreshAllChunks = 'feeds.refresh_all_chunks'`（布尔，默认 `true`；开启后一次刷新按防限流安全节拍串行拉取全部分片，关闭后每次刷新拉 1 片）
   - `optionNewPostsPillTimeoutSeconds = 'feeds.new_posts_pill_timeout_seconds'`（整数，默认 `5`；`0` 表示不自动消失，预设 `0 / 3 / 5 / 8 / 10 / 15`）
   - Key 规则：分组 `groupId`（主 Feed 为 `'-1'`）、For You `'for_you'`、X 列表 `'list:<id>'`、社群 `'community:<id>'`、书签/喜欢 `'saved'`。
 - **防空页护栏**：

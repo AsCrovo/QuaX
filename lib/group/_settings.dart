@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:quax/database/entities.dart';
 import 'package:quax/generated/l10n.dart';
 import 'package:quax/group/group_model.dart';
+import 'package:quax/group/refresh/full_refresh_banner.dart';
 import 'package:quax/tweet/date_filter.dart';
 import 'package:quax/tweet/date_filter_widgets.dart';
 import 'package:quax/tweet/media_filter.dart';
@@ -53,6 +54,7 @@ void showFeedSettings(BuildContext context, GroupModel model) {
             ),
           if (mutedReposts != null) MutedRepostUsersTile(store: mutedReposts),
           const KeepScrollOnRefreshSwitch(secondary: Icon(Icons.vertical_align_center)),
+          const RefreshAllChunksSwitch(secondary: Icon(Icons.sync)),
           const NewPostsPillTimeoutPref(
             leading: Icon(Icons.timer_outlined),
             showSubtitle: false,

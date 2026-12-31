@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/rendering.dart';
@@ -14,6 +15,8 @@ import 'package:quax/group/feed_chunk.dart';
 import 'package:quax/group/refresh/background_refresh_error_cards.dart';
 import 'package:quax/group/refresh/background_refresh_model.dart';
 import 'package:quax/group/refresh/background_refresh_state.dart';
+import 'package:quax/group/refresh/full_refresh_banner.dart';
+import 'package:quax/group/refresh/full_refresh_progress.dart';
 import 'package:quax/group/shown_feed_model.dart';
 import 'package:quax/group/unrelated_tweets_warning.dart';
 import 'package:quax/release_notes/release_notes_banner.dart';
@@ -85,6 +88,9 @@ class _FeedTweetListState extends State<FeedTweetList> {
   bool _visibilityCheckScheduled = false;
   bool _anchorPlaced = false;
   bool _showingProgressSnackBar = false;
+  FullRefreshProgress? _fullRefreshProgress;
+  RefreshCancelToken? _cancelToken;
+  bool _cancellingFullRefresh = false;
   FeedFilterOptions? _lastFilters;
   MutedReposts? _lastMutedReposts;
   DateTime? _lastSelectedDate;
@@ -114,6 +120,7 @@ class _FeedTweetListState extends State<FeedTweetList> {
 
   @override
   void dispose() {
+    _cancelToken?.cancel();
     _refreshController?.unregister(_showRefresh);
     _scrollController?.unregister(_scrollListToTop);
     _dateJumpController?.unregister(_jumpToDate);
@@ -264,13 +271,27 @@ class _FeedTweetListState extends State<FeedTweetList> {
     return result;
   }
 
-  /// Refreshes the part of the feed that needs it most, preserving the reading position when enabled and scrolled down.
+  /// Refreshes the feed: either all chunks serially with a non-blocking progress banner (when enabled for multi-chunk
+  /// feeds) or a single prioritized chunk, preserving the reading position when enabled and scrolled down.
   Future<void> _pull() async {
+    if (_fullRefreshProgress?.isRunning == true) {
+      _showSnackBar(L10n.of(context).refresh_all_chunks_already_running);
+      return;
+    }
+    final refreshAll = readRefreshAllChunks(PrefService.of(context, listen: false));
+    final refreshModel = context.read<BackgroundRefreshModel?>();
+    final hashes = widget.model.feed.hashes;
+    if (!refreshAll || hashes.length <= 1 || refreshModel == null) {
+      await _pullSingle(refreshModel, hashes);
+      return;
+    }
+    _startFullRefresh(refreshModel, hashes);
+  }
+
+  Future<void> _pullSingle(BackgroundRefreshModel? refreshModel, Set<String> hashes) async {
     final keepScroll = readKeepScrollOnRefresh(PrefService.of(context, listen: false));
     final shouldPreserve = keepScroll && widget.model.state.selectedDate == null && !_wasAtTop();
     final snapshot = shouldPreserve ? _captureAnchorSnapshot() : null;
-    final refreshModel = context.read<BackgroundRefreshModel?>();
-    final hashes = widget.model.feed.hashes;
     final answered = await refreshModel?.refreshFeed(hashes) ?? true;
     if (!mounted) return;
     final rebuilt = await _rebuildFromCache(preservePosition: shouldPreserve);
@@ -296,6 +317,118 @@ class _FeedTweetListState extends State<FeedTweetList> {
     } else if (mounted) {
       _maybeShowRefreshProgressHint(progress);
     }
+  }
+
+  void _startFullRefresh(BackgroundRefreshModel refreshModel, Set<String> hashes) {
+    if (refreshModel.isFullRefreshRunning) {
+      _showSnackBar(L10n.of(context).refresh_all_chunks_already_running);
+      return;
+    }
+    final keepScroll = readKeepScrollOnRefresh(PrefService.of(context, listen: false));
+    final wasEmpty = widget.model.state.feed.shown.isEmpty;
+    final shouldPreserve = keepScroll && widget.model.state.selectedDate == null && !wasEmpty && !_wasAtTop();
+    final snapshot = shouldPreserve ? _captureAnchorSnapshot() : null;
+    final token = RefreshCancelToken();
+    _cancelToken = token;
+    _cancellingFullRefresh = false;
+    final initial = FullRefreshEstimator().start(hashes.length, now: DateTime.now());
+    setState(() => _fullRefreshProgress = initial);
+    unawaited(
+      _runFullRefresh(
+        refreshModel: refreshModel,
+        hashes: hashes,
+        token: token,
+        keepScroll: keepScroll,
+        wasEmpty: wasEmpty,
+        shouldPreserve: shouldPreserve,
+        snapshot: snapshot,
+      ),
+    );
+  }
+
+  Future<void> _runFullRefresh({
+    required BackgroundRefreshModel refreshModel,
+    required Set<String> hashes,
+    required RefreshCancelToken token,
+    required bool keepScroll,
+    required bool wasEmpty,
+    required bool shouldPreserve,
+    required ScrollAnchorSnapshot? snapshot,
+  }) async {
+    var firstChunkShown = false;
+    final result = await refreshModel.refreshAllChunks(
+      hashes,
+      cancelToken: token,
+      onProgress: (progress) {
+        if (!mounted || !progress.isRunning) return;
+        setState(() => _fullRefreshProgress = progress);
+      },
+      onChunkCompleted: (progress) async {
+        // Avoid leaving first-time empty feeds blank while remaining chunks load.
+        if (wasEmpty && progress.completedChunks == 1 && !firstChunkShown && mounted) {
+          firstChunkShown = true;
+          await _rebuildFromCache(preservePosition: false);
+        }
+      },
+    );
+    if (!mounted) return;
+    _cancelToken = null;
+    _cancellingFullRefresh = false;
+    setState(() => _fullRefreshProgress = null);
+
+    if (result.completedChunks > 0) {
+      final rebuilt = await _rebuildFromCache(preservePosition: shouldPreserve);
+      if (!mounted) return;
+      if (shouldPreserve) {
+        if (rebuilt.fellBackToLatest) {
+          if (_newPostsTracker.count > 0) setState(_newPostsTracker.clear);
+          await _jumpToTop();
+          if (!mounted) return;
+          _showFallbackHint();
+        } else {
+          _applyPreservedAnchor(snapshot, keepScroll: keepScroll);
+        }
+      } else {
+        if (_newPostsTracker.count > 0) setState(_newPostsTracker.clear);
+        await _jumpToTop();
+      }
+    } else if (!shouldPreserve &&
+        (result.stopReason == FullRefreshStopReason.rateLimited ||
+            result.stopReason == FullRefreshStopReason.error)) {
+      await _showErrorCards();
+    }
+    if (mounted) _showFullRefreshResultHint(result);
+  }
+
+  void _cancelFullRefresh() {
+    final token = _cancelToken;
+    if (token == null || _cancellingFullRefresh) return;
+    token.cancel();
+    setState(() => _cancellingFullRefresh = true);
+  }
+
+  void _showFullRefreshResultHint(FullRefreshProgress result) {
+    if (result.totalChunks <= 0) return;
+    final l10n = L10n.of(context);
+    final message = switch (result.stopReason) {
+      FullRefreshStopReason.completed => l10n.refresh_all_chunks_completed(result.completedChunks, result.totalChunks),
+      FullRefreshStopReason.cancelled => l10n.refresh_all_chunks_cancelled(result.completedChunks, result.totalChunks),
+      FullRefreshStopReason.rateLimited => l10n.refresh_all_chunks_rate_limited(
+        result.completedChunks,
+        result.totalChunks,
+      ),
+      FullRefreshStopReason.error || null => l10n.refresh_all_chunks_error(
+        result.completedChunks,
+        result.totalChunks,
+      ),
+    };
+    _showSnackBar(message);
+  }
+
+  void _showSnackBar(String message) {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    messenger?.hideCurrentSnackBar();
+    messenger?.showSnackBar(SnackBar(content: Text(message)));
   }
 
   void _maybeShowRefreshProgressHint(({int total, int remaining})? progress) {
@@ -467,18 +600,30 @@ class _FeedTweetListState extends State<FeedTweetList> {
           ),
       ],
     );
-    if (selectedDate == null) return list;
+    final fullProgress = _fullRefreshProgress;
+    final showBanner = fullProgress != null && fullProgress.isRunning && fullProgress.totalChunks > 1;
     return Column(
       children: [
-        ActiveDateFilterBar(
-          selectedDay: selectedDate,
-          disableNextDay: !selectedDate.isBefore(localDayOf(DateTime.now())),
-          onPreviousDay: () => (dateStore != null ? dateStore.shiftDay(-1) : widget.model.setSelectedDate(shiftLocalDay(selectedDate, -1))),
-          onNextDay: () => (dateStore != null ? dateStore.shiftDay(1) : widget.model.setSelectedDate(shiftLocalDay(selectedDate, 1))),
-          onPickDate: _openDateSheet,
-          onOpenRemote: widget.onOpenRemoteDay != null ? () => widget.onOpenRemoteDay!(selectedDate) : null,
-          onClear: () => (dateStore != null ? dateStore.clear() : widget.model.setSelectedDate(null)),
-        ),
+        if (showBanner)
+          FullRefreshProgressBanner(
+            progress: fullProgress,
+            cancelling: _cancellingFullRefresh,
+            onCancel: _cancelFullRefresh,
+          ),
+        if (selectedDate != null)
+          ActiveDateFilterBar(
+            selectedDay: selectedDate,
+            disableNextDay: !selectedDate.isBefore(localDayOf(DateTime.now())),
+            onPreviousDay: () => (dateStore != null
+                ? dateStore.shiftDay(-1)
+                : widget.model.setSelectedDate(shiftLocalDay(selectedDate, -1))),
+            onNextDay: () => (dateStore != null
+                ? dateStore.shiftDay(1)
+                : widget.model.setSelectedDate(shiftLocalDay(selectedDate, 1))),
+            onPickDate: _openDateSheet,
+            onOpenRemote: widget.onOpenRemoteDay != null ? () => widget.onOpenRemoteDay!(selectedDate) : null,
+            onClear: () => (dateStore != null ? dateStore.clear() : widget.model.setSelectedDate(null)),
+          ),
         Expanded(child: list),
       ],
     );

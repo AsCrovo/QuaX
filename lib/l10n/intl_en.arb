@@ -1032,6 +1032,84 @@
   },
   "refresh": "Refresh",
   "@refresh": {},
+  "refresh_all_chunks": "Refresh all feed parts in one pull",
+  "@refresh_all_chunks": {
+    "description": "Setting to serially refresh every chunk of a multi-chunk feed on a single pull"
+  },
+  "refresh_all_chunks_already_running": "Already refreshing all feed parts; wait a moment or tap Cancel",
+  "@refresh_all_chunks_already_running": {},
+  "refresh_all_chunks_banner": "Refreshing chunks {done}/{total} · ~{seconds}s left",
+  "@refresh_all_chunks_banner": {
+    "description": "Non-blocking progress banner text during serial multi-chunk refresh",
+    "placeholders": {
+      "done": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      },
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
+  "refresh_all_chunks_cancelled": "Cancelled after {done}/{total} chunks",
+  "@refresh_all_chunks_cancelled": {
+    "placeholders": {
+      "done": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "refresh_all_chunks_cancelling": "Cancelling… ({done}/{total})",
+  "@refresh_all_chunks_cancelling": {
+    "placeholders": {
+      "done": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "refresh_all_chunks_completed": "Refreshed all {done}/{total} chunks",
+  "@refresh_all_chunks_completed": {
+    "placeholders": {
+      "done": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "refresh_all_chunks_description": "Refreshes chunks one by one at a safe pace to avoid rate limits. Turn off to refresh one chunk per pull; you can cancel anytime.",
+  "@refresh_all_chunks_description": {},
+  "refresh_all_chunks_error": "Completed {done}/{total} chunks, paused due to an error",
+  "@refresh_all_chunks_error": {
+    "placeholders": {
+      "done": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "refresh_all_chunks_rate_limited": "Completed {done}/{total} chunks, paused due to rate limit",
+  "@refresh_all_chunks_rate_limited": {
+    "placeholders": {
+      "done": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
   "refresh_chunks_progress": "Refreshed {done}/{total} feed parts ({remaining} remaining; pull again or wait for sync)",
   "@refresh_chunks_progress": {
     "description": "Shown after pulling a multi-chunk feed when additional older chunks still remain to refresh",

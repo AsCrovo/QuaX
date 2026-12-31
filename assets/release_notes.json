@@ -1,5 +1,14 @@
 [
   {
+    "version": "5.2.0",
+    "notes": [
+      "Added Refresh all feed parts in one pull option (enabled by default; disable to keep refreshing one chunk per pull) in Settings > Posts and the feed filter sheet",
+      "Serially refreshes all chunks of a multi-chunk feed through RequestRegulator with full anti-rate-limit pacing, reserved-credit protection, background loop pausing, and immediate graceful abort on 429 or network errors",
+      "Added a non-blocking Material 3 progress banner at the top of FeedTweetList with live chunk progress, EWMA-smoothed ETA countdown driven by AnimationController (no bare timers), and one-tap Cancel",
+      "Integrates cleanly with Keep reading position on refresh by performing a single anchor-preserving rebuild after completion (showing chunk 1 early only when opening an empty feed) and displaying an accurate final new-posts pill count"
+    ]
+  },
+  {
     "version": "5.1.1",
     "notes": [
       "Fixed refresh jumping back to the latest posts with Keep reading position on refresh enabled in Groups and Following when reading past the 100-post cache trim cap or when a refreshed chunk moved the multi-chunk frontier forward",

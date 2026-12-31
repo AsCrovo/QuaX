@@ -16,6 +16,8 @@ import 'package:quax/group/feed_scroll_controller.dart';
 import 'package:quax/group/feed_tweet_list.dart';
 import 'package:quax/group/refresh/background_refresh_model.dart';
 import 'package:quax/group/refresh/background_refresh_state.dart';
+import 'package:quax/group/refresh/full_refresh_banner.dart';
+import 'package:quax/group/refresh/full_refresh_progress.dart';
 import 'package:quax/group/refresh/shown_feed_id.dart';
 import 'package:quax/group/shown_feed_model.dart';
 import 'package:quax/group/unrelated_tweets_warning.dart';
@@ -81,8 +83,16 @@ BackgroundRefreshModel _refresh(BackgroundRefreshState state) => BackgroundRefre
 class _PulledRefresh extends BackgroundRefreshModel {
   final Future<bool> Function(Set<String> hashes) pull;
   final ({int total, int remaining}) Function(Set<String> hashes)? progress;
+  final Future<FullRefreshProgress> Function(
+    Set<String> hashes, {
+    RefreshCancelToken? cancelToken,
+    void Function(FullRefreshProgress progress)? onProgress,
+    Future<void> Function(FullRefreshProgress progress)? onChunkCompleted,
+  })?
+  refreshAll;
+  bool runningFull = false;
 
-  _PulledRefresh(this.pull, {this.progress})
+  _PulledRefresh(this.pull, {this.progress, this.refreshAll})
     : super(
         cache: RecordingFeedCache(),
         fetch: ScriptedX().fetch,
@@ -95,7 +105,34 @@ class _PulledRefresh extends BackgroundRefreshModel {
       );
 
   @override
+  bool get isFullRefreshRunning => runningFull;
+
+  @override
   Future<bool> refreshFeed(Set<String> hashes) => pull(hashes);
+
+  @override
+  Future<FullRefreshProgress> refreshAllChunks(
+    Set<String> hashes, {
+    RefreshCancelToken? cancelToken,
+    void Function(FullRefreshProgress progress)? onProgress,
+    Future<void> Function(FullRefreshProgress progress)? onChunkCompleted,
+  }) {
+    final handler = refreshAll;
+    if (handler != null) {
+      return handler(
+        hashes,
+        cancelToken: cancelToken,
+        onProgress: onProgress,
+        onChunkCompleted: onChunkCompleted,
+      );
+    }
+    return super.refreshAllChunks(
+      hashes,
+      cancelToken: cancelToken,
+      onProgress: onProgress,
+      onChunkCompleted: onChunkCompleted,
+    );
+  }
 
   @override
   ({int total, int remaining}) chunkRefreshProgress(Set<String> hashes) =>
@@ -811,6 +848,7 @@ void main() {
         refreshButton: button,
         refreshModel: refreshModel,
         initialTopItem: 'anchor10',
+        prefs: const {optionRefreshAllChunks: false},
       );
       final topBefore = tester.getTopLeft(chainFinder('anchor10')).dy;
 
@@ -845,6 +883,279 @@ void main() {
         findsNothing,
         reason: 'Progress hint clears once remaining chunks reach 0',
       );
+    });
+  });
+
+  group('Full multi-chunk refresh banner and controls', () {
+    TweetChain syntheticChain(String id, int minutesAgo) => TweetChain(
+      id: id,
+      tweets: [
+        TweetWithCard()
+          ..idStr = id
+          ..text = 'Synthetic post $id'
+          ..fullText = 'Synthetic post $id'
+          ..displayTextRange = [0, 'Synthetic post $id'.length]
+          ..retweetCount = 0
+          ..quoteCount = 0
+          ..favoriteCount = 0
+          ..replyCount = 0
+          ..user = (User()
+            ..idStr = 'u-$id'
+            ..name = 'User $id'
+            ..screenName = 'user_$id')
+          ..createdAt = DateTime.utc(2026, 1, 1, 12).subtract(Duration(minutes: minutesAgo)),
+      ],
+    );
+
+    Finder chainFinder(String id) => find.byWidgetPredicate((w) => w is TweetConversation && w.id == id);
+
+    testWidgets('Should show live banner, guard re-entry, preserve anchor, and report final pill count', (
+      tester,
+    ) async {
+      final chunkA = SharedSearchFeedChunk([account('alice')], includeReplies: true, includeRetweets: true);
+      final chunkB = SharedSearchFeedChunk([account('bob')], includeReplies: true, includeRetweets: true);
+      final chunkC = SharedSearchFeedChunk([account('carol')], includeReplies: true, includeRetweets: true);
+      final button = FeedRefreshController();
+      final step1 = Completer<void>();
+      final step2 = Completer<void>();
+      final step3 = Completer<void>();
+      var fullCalls = 0;
+      late _PulledRefresh refreshModel;
+      refreshModel = _PulledRefresh(
+        (_) async => true,
+        refreshAll: (hashes, {cancelToken, onProgress, onChunkCompleted}) async {
+          fullCalls++;
+          refreshModel.runningFull = true;
+          final estimator = FullRefreshEstimator(initialPerChunk: const Duration(seconds: 4));
+          var p = estimator.start(hashes.length, now: DateTime(2026, 1, 1, 12));
+          onProgress?.call(p);
+
+          await step1.future;
+          p = estimator.recordCompleted(p, elapsed: const Duration(seconds: 3), now: DateTime(2026, 1, 1, 12, 0, 3));
+          onProgress?.call(p);
+          await onChunkCompleted?.call(p);
+
+          await step2.future;
+          p = estimator.recordCompleted(p, elapsed: const Duration(seconds: 3), now: DateTime(2026, 1, 1, 12, 0, 6));
+          onProgress?.call(p);
+          await onChunkCompleted?.call(p);
+
+          await step3.future;
+          p = estimator.recordCompleted(p, elapsed: const Duration(seconds: 3), now: DateTime(2026, 1, 1, 12, 0, 9));
+          onProgress?.call(p);
+          await onChunkCompleted?.call(p);
+
+          final done = estimator.finish(p, FullRefreshStopReason.completed, now: DateTime(2026, 1, 1, 12, 0, 9));
+          refreshModel.runningFull = false;
+          onProgress?.call(done);
+          return done;
+        },
+      );
+      final cache = _Cache({
+        chunkA.hash: [
+          CachedPage([syntheticChain('a5', 5), syntheticChain('anchor10', 10)], 'a-next'),
+        ],
+        chunkB.hash: [
+          CachedPage([syntheticChain('b15', 15)], 'b-next'),
+        ],
+        chunkC.hash: [
+          CachedPage([syntheticChain('c20', 20)], 'c-next'),
+        ],
+      });
+      await _show(
+        tester,
+        cache,
+        chunks: [chunkA, chunkB, chunkC],
+        refreshButton: button,
+        refreshModel: refreshModel,
+        initialTopItem: 'anchor10',
+      );
+      final topBefore = tester.getTopLeft(chainFinder('anchor10')).dy;
+
+      unawaited(button.refresh());
+      await _settle(tester);
+      expect(find.byType(FullRefreshProgressBanner), findsOneWidget, reason: 'Banner shows during full refresh');
+      expect(find.textContaining('Refreshing chunks 0/3'), findsOneWidget, reason: 'Banner shows initial 0/3');
+      expect(find.byType(LinearProgressIndicator), findsOneWidget, reason: 'Progress bar is rendered');
+
+      // Re-pull while running should not start a second loop.
+      unawaited(button.refresh());
+      await _settle(tester);
+      expect(fullCalls, 1, reason: 'Re-entrant refresh must be ignored');
+      expect(
+        find.text('Already refreshing all feed parts; wait a moment or tap Cancel'),
+        findsOneWidget,
+        reason: 'User gets feedback when pulling again during full refresh',
+      );
+
+      // Update cache with new posts from chunks A and B (above anchor) and finish sequentially.
+      cache.pages = {
+        chunkA.hash: [
+          CachedPage([syntheticChain('a1', 1), syntheticChain('a5', 5), syntheticChain('anchor10', 10)], 'a-next'),
+        ],
+        chunkB.hash: [
+          CachedPage([syntheticChain('b2', 2), syntheticChain('b15', 15)], 'b-next'),
+        ],
+        chunkC.hash: cache.pages[chunkC.hash]!,
+      };
+      step1.complete();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.textContaining('Refreshing chunks 1/3'), findsOneWidget, reason: 'Banner updates to 1/3');
+
+      step2.complete();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.textContaining('Refreshing chunks 2/3'), findsOneWidget, reason: 'Banner updates to 2/3');
+
+      step3.complete();
+      await _settle(tester);
+
+      expect(find.byType(FullRefreshProgressBanner), findsNothing, reason: 'Banner disappears when finished');
+      expect(find.text('Refreshed all 3/3 chunks'), findsOneWidget, reason: 'Completion SnackBar is shown');
+      expect(
+        tester.getTopLeft(chainFinder('anchor10')).dy,
+        closeTo(topBefore, 2.0),
+        reason: 'Anchor post remains stationary after single rebuild at the end',
+      );
+      expect(find.text('2 new posts above'), findsOneWidget, reason: 'Pill counts both new posts above anchor');
+    });
+
+    testWidgets('Should cancel full refresh gracefully from the banner button', (tester) async {
+      final chunkA = SharedSearchFeedChunk([account('alice')], includeReplies: true, includeRetweets: true);
+      final chunkB = SharedSearchFeedChunk([account('bob')], includeReplies: true, includeRetweets: true);
+      final chunkC = SharedSearchFeedChunk([account('carol')], includeReplies: true, includeRetweets: true);
+      final button = FeedRefreshController();
+      final gate = Completer<void>();
+      late _PulledRefresh refreshModel;
+      refreshModel = _PulledRefresh(
+        (_) async => true,
+        refreshAll: (hashes, {cancelToken, onProgress, onChunkCompleted}) async {
+          refreshModel.runningFull = true;
+          final estimator = FullRefreshEstimator();
+          var p = estimator.start(hashes.length, now: DateTime(2026, 1, 1, 12));
+          onProgress?.call(p);
+          await gate.future;
+          p = estimator.recordCompleted(p, elapsed: const Duration(seconds: 2), now: DateTime(2026, 1, 1, 12, 0, 2));
+          onProgress?.call(p);
+          await onChunkCompleted?.call(p);
+          final reason = (cancelToken?.isCancelled ?? false)
+              ? FullRefreshStopReason.cancelled
+              : FullRefreshStopReason.completed;
+          final finished = estimator.finish(p, reason, now: DateTime(2026, 1, 1, 12, 0, 2));
+          refreshModel.runningFull = false;
+          onProgress?.call(finished);
+          return finished;
+        },
+      );
+      final cache = _Cache({
+        chunkA.hash: [
+          CachedPage([syntheticChain('a5', 5)], 'a-next'),
+        ],
+        chunkB.hash: [
+          CachedPage([syntheticChain('b10', 10)], 'b-next'),
+        ],
+        chunkC.hash: [
+          CachedPage([syntheticChain('c15', 15)], 'c-next'),
+        ],
+      });
+      await _show(tester, cache, chunks: [chunkA, chunkB, chunkC], refreshButton: button, refreshModel: refreshModel);
+
+      unawaited(button.refresh());
+      await _settle(tester);
+      await tester.tap(find.text('Cancel'));
+      await tester.pump();
+      expect(find.text('Cancelling… (0/3)'), findsOneWidget, reason: 'Banner reflects pending cancellation');
+
+      gate.complete();
+      await _settle(tester);
+
+      expect(find.byType(FullRefreshProgressBanner), findsNothing, reason: 'Banner closes after cancel settles');
+      expect(find.text('Cancelled after 1/3 chunks'), findsOneWidget, reason: 'Cancel SnackBar reports saved count');
+    });
+
+    testWidgets('Should not show full refresh banner for single-chunk feeds', (tester) async {
+      final button = FeedRefreshController();
+      var fullCalled = false;
+      var singleCalled = false;
+      final refreshModel = _PulledRefresh(
+        (_) async {
+          singleCalled = true;
+          return true;
+        },
+        refreshAll: (hashes, {cancelToken, onProgress, onChunkCompleted}) async {
+          fullCalled = true;
+          return FullRefreshProgress(
+            totalChunks: hashes.length,
+            completedChunks: hashes.length,
+            stopReason: FullRefreshStopReason.completed,
+          );
+        },
+      );
+      await _show(tester, _Cache(_cached(_posts)), refreshButton: button, refreshModel: refreshModel);
+
+      unawaited(button.refresh());
+      await _settle(tester);
+
+      expect(singleCalled, isTrue, reason: 'Single-chunk feed uses single-chunk refresh');
+      expect(fullCalled, isFalse, reason: 'Single-chunk feed does not start full-refresh loop');
+      expect(find.byType(FullRefreshProgressBanner), findsNothing, reason: 'No banner shown for single-chunk feed');
+    });
+
+    testWidgets('Should show first chunk immediately when refreshing an empty multi-chunk feed', (tester) async {
+      final chunkA = SharedSearchFeedChunk([account('alice')], includeReplies: true, includeRetweets: true);
+      final chunkB = SharedSearchFeedChunk([account('bob')], includeReplies: true, includeRetweets: true);
+      final button = FeedRefreshController();
+      final step2 = Completer<void>();
+      late _PulledRefresh refreshModel;
+      final cache = _Cache({chunkA.hash: const [], chunkB.hash: const []});
+      refreshModel = _PulledRefresh(
+        (_) async => true,
+        refreshAll: (hashes, {cancelToken, onProgress, onChunkCompleted}) async {
+          refreshModel.runningFull = true;
+          final estimator = FullRefreshEstimator();
+          var p = estimator.start(hashes.length, now: DateTime(2026, 1, 1, 12));
+          onProgress?.call(p);
+          cache.pages = {
+            chunkA.hash: [
+              CachedPage([syntheticChain('first1', 1)], 'a-next'),
+            ],
+            chunkB.hash: const [],
+          };
+          p = estimator.recordCompleted(p, elapsed: const Duration(seconds: 2), now: DateTime(2026, 1, 1, 12, 0, 2));
+          onProgress?.call(p);
+          await onChunkCompleted?.call(p);
+          await step2.future;
+          cache.pages = {
+            chunkA.hash: cache.pages[chunkA.hash]!,
+            chunkB.hash: [
+              CachedPage([syntheticChain('second2', 2)], 'b-next'),
+            ],
+          };
+          p = estimator.recordCompleted(p, elapsed: const Duration(seconds: 2), now: DateTime(2026, 1, 1, 12, 0, 4));
+          final done = estimator.finish(p, FullRefreshStopReason.completed, now: DateTime(2026, 1, 1, 12, 0, 4));
+          refreshModel.runningFull = false;
+          onProgress?.call(done);
+          return done;
+        },
+      );
+      await _show(tester, cache, chunks: [chunkA, chunkB], refreshButton: button, refreshModel: refreshModel);
+
+      unawaited(button.refresh());
+      await _settle(tester);
+
+      expect(
+        chainFinder('first1'),
+        findsOneWidget,
+        reason: 'Empty feed renders chunk 1 immediately instead of staying blank while chunk 2 loads',
+      );
+      expect(find.byType(FullRefreshProgressBanner), findsOneWidget, reason: 'Banner stays visible for chunk 2');
+
+      step2.complete();
+      await _settle(tester);
+
+      expect(chainFinder('second2'), findsOneWidget, reason: 'Final rebuild includes chunk 2 posts');
+      expect(find.byType(FullRefreshProgressBanner), findsNothing, reason: 'Banner clears when all chunks finish');
     });
   });
 }
