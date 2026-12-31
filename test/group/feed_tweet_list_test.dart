@@ -673,6 +673,7 @@ void main() {
 
     TweetChain syntheticChain(String id, int minutesAgo) => TweetChain(
       id: id,
+      isPinned: false,
       tweets: [
         TweetWithCard()
           ..idStr = id
@@ -889,6 +890,7 @@ void main() {
   group('Full multi-chunk refresh banner and controls', () {
     TweetChain syntheticChain(String id, int minutesAgo) => TweetChain(
       id: id,
+      isPinned: false,
       tweets: [
         TweetWithCard()
           ..idStr = id
