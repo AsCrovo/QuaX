@@ -673,7 +673,6 @@ void main() {
 
     TweetChain syntheticChain(String id, int minutesAgo) => TweetChain(
       id: id,
-      isPinned: false,
       tweets: [
         TweetWithCard()
           ..idStr = id
