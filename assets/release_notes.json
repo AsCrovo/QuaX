@@ -1,5 +1,13 @@
 [
   {
+    "version": "5.2.1",
+    "notes": [
+      "Fixed feeds, profiles, search, and trends failing with HTTP 404 (e.g. abs.twimg.com/x-web/x-web/assets/c1e8a5d20e0fe.js) after X began redirecting module scripts through an HTML import map (backported upstream Teskann/QuaX PR #521 / ae0ba291)",
+      "ClientTransaction now parses <script type=\"importmap\"> redirects, traverses deeper module imports breadth-first, and skips unreachable intermediate modules instead of aborting early",
+      "Wrapped transaction ID initialization failures as ClientTransactionIdException preserving their underlying cause, while ErrorCard continues showing Retry for SocketException and TimeoutException"
+    ]
+  },
+  {
     "version": "5.2.0",
     "notes": [
       "Added Refresh all feed parts in one pull option (enabled by default; disable to keep refreshing one chunk per pull) in Settings > Posts and the feed filter sheet",

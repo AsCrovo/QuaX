@@ -93,6 +93,42 @@ void main() {
         reason: 'X no longer serves the files its modules name, only those the import map gives (#516)');
   });
 
+  test('Should preserve /x-web/x-web/ paths and follow their import map redirects', () async {
+    const doubleEntry = 'https://abs.twimg.com/x-web/x-web/entry-client-cb75b352e065c.js';
+    const doubleAssets = 'https://abs.twimg.com/x-web/x-web/assets';
+    final requested = <String>[];
+    final serve = _serve({
+      _home: '<script type="importmap">{"imports":{"$doubleAssets/c1e8a5d20e0fe.js":"$doubleAssets/c9f20275f3069.js"}}</script>'
+          '<script type="module" src="$doubleEntry"></script>',
+      doubleEntry: 'import{a}from"./assets/c1e8a5d20e0fe.js";',
+      '$doubleAssets/c9f20275f3069.js': _importOf('./c70a6a0311ffd.js'),
+      '$doubleAssets/c70a6a0311ffd.js': 'double prefix sign module',
+    });
+    final sources = await ClientTransaction.fetchSources(
+      fetch: (uri) {
+        requested.add('$uri');
+        return serve(uri);
+      },
+    );
+    expect(sources.signFileText, 'double prefix sign module',
+        reason: 'X genuinely serves scripts under /x-web/x-web/ and redirects unmapped asset hashes via import map');
+    expect(requested, isNot(contains('$doubleAssets/c1e8a5d20e0fe.js')),
+        reason: 'The unmapped asset returns 404 and must never be requested directly');
+  });
+
+  test('Should resolve root-relative module imports without duplicating path prefixes', () async {
+    final sources = await ClientTransaction.fetchSources(
+      fetch: _serve({
+        _home: _entryTag,
+        _entry: 'import{a}from"/x-web/assets/a.js";',
+        '$_assets/a.js': _importOf('/x-web/assets/sign.js'),
+        '$_assets/sign.js': 'root relative sign module',
+      }),
+    );
+    expect(sources.signFileText, 'root relative sign module',
+        reason: 'Uri.resolve must handle root-relative imports against the script origin instead of duplicating /x-web/');
+  });
+
   test('Should follow the import map for a bare module name', () async {
     final sources = await ClientTransaction.fetchSources(
       fetch: _serve({
