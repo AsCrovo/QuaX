@@ -17,6 +17,7 @@ class SyncHttpServer {
   final int maxRequestBodyBytes;
 
   HttpServer? _server;
+  StreamSubscription<HttpRequest>? _subscription;
 
   SyncHttpServer({
     required this.router,
@@ -36,20 +37,31 @@ class SyncHttpServer {
     final server = await HttpServer.bind(bindAddress, port, shared: false);
     _server = server;
     _log.info('SyncHttpServer listening on ${server.address.address}:${server.port}');
-    unawaited(_serve(server));
+    _subscription = server.listen(
+      (request) => unawaited(_handleRequest(request)),
+      onError: (Object error, StackTrace stackTrace) {
+        _log.warning('Accept error in SyncHttpServer', error, stackTrace);
+      },
+      onDone: () {
+        if (identical(_server, server)) {
+          _server = null;
+          _subscription = null;
+        }
+      },
+      cancelOnError: false,
+    );
   }
 
   Future<void> stop() async {
+    final sub = _subscription;
+    _subscription = null;
     final server = _server;
     _server = null;
+    if (sub != null) {
+      await sub.cancel();
+    }
     if (server != null) {
       await server.close(force: true);
-    }
-  }
-
-  Future<void> _serve(HttpServer server) async {
-    await for (final request in server) {
-      unawaited(_handleRequest(request));
     }
   }
 

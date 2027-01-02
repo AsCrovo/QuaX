@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.util.Log
 import android.widget.Toast
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -84,8 +85,17 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SYNC_SERVICE_CHANNEL)
-            .setMethodCallHandler { call, result ->
+        val syncChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SYNC_SERVICE_CHANNEL)
+        SyncForegroundService.onNetworkAvailableListener = {
+            runOnUiThread {
+                try {
+                    syncChannel.invokeMethod("onNetworkAvailable", null)
+                } catch (error: Exception) {
+                    Log.w("MainActivity", "Failed to deliver onNetworkAvailable", error)
+                }
+            }
+        }
+        syncChannel.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "startService" -> {
                         val title = call.argument<String>("title")
@@ -97,47 +107,74 @@ class MainActivity : FlutterActivity() {
                             putExtra(SyncForegroundService.EXTRA_TEXT, text)
                             putExtra(SyncForegroundService.EXTRA_AUTO_START, autoStart)
                         }
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            startForegroundService(intent)
-                        } else {
-                            startService(intent)
+                        try {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                startForegroundService(intent)
+                            } else {
+                                startService(intent)
+                            }
+                            result.success(true)
+                        } catch (error: Exception) {
+                            Log.e("MainActivity", "Failed to start SyncForegroundService", error)
+                            result.error("START_SERVICE_FAILED", error.message, null)
                         }
-                        result.success(true)
                     }
 
                     "stopService" -> {
                         val intent = Intent(this, SyncForegroundService::class.java).apply {
                             action = SyncForegroundService.ACTION_STOP
                         }
-                        startService(intent)
+                        try {
+                            startService(intent)
+                        } catch (error: Exception) {
+                            Log.w("MainActivity", "Failed to stop SyncForegroundService", error)
+                        }
                         result.success(null)
                     }
 
                     "updateNotification" -> {
-                        val intent = Intent(this, SyncForegroundService::class.java).apply {
-                            action = SyncForegroundService.ACTION_UPDATE_NOTIFICATION
-                            putExtra(SyncForegroundService.EXTRA_TITLE, call.argument<String>("title"))
-                            putExtra(SyncForegroundService.EXTRA_TEXT, call.argument<String>("text"))
+                        if (SyncForegroundService.isRunning) {
+                            val intent = Intent(this, SyncForegroundService::class.java).apply {
+                                action = SyncForegroundService.ACTION_UPDATE_NOTIFICATION
+                                putExtra(SyncForegroundService.EXTRA_TITLE, call.argument<String>("title"))
+                                putExtra(SyncForegroundService.EXTRA_TEXT, call.argument<String>("text"))
+                            }
+                            try {
+                                startService(intent)
+                            } catch (error: Exception) {
+                                Log.w("MainActivity", "Failed to update sync notification", error)
+                            }
                         }
-                        startService(intent)
                         result.success(null)
                     }
 
                     "acquireWakeLock" -> {
-                        val timeoutMs = (call.argument<Number>("timeoutMs")?.toLong()) ?: 300_000L
-                        val intent = Intent(this, SyncForegroundService::class.java).apply {
-                            action = SyncForegroundService.ACTION_ACQUIRE_WAKE_LOCK
-                            putExtra(SyncForegroundService.EXTRA_TIMEOUT_MS, timeoutMs)
+                        if (SyncForegroundService.isRunning) {
+                            val timeoutMs = (call.argument<Number>("timeoutMs")?.toLong()) ?: 300_000L
+                            val intent = Intent(this, SyncForegroundService::class.java).apply {
+                                action = SyncForegroundService.ACTION_ACQUIRE_WAKE_LOCK
+                                putExtra(SyncForegroundService.EXTRA_TIMEOUT_MS, timeoutMs)
+                            }
+                            try {
+                                startService(intent)
+                            } catch (error: Exception) {
+                                Log.w("MainActivity", "Failed to acquire collect WakeLock", error)
+                            }
                         }
-                        startService(intent)
                         result.success(null)
                     }
 
                     "releaseWakeLock" -> {
-                        val intent = Intent(this, SyncForegroundService::class.java).apply {
-                            action = SyncForegroundService.ACTION_RELEASE_WAKE_LOCK
+                        if (SyncForegroundService.isRunning) {
+                            val intent = Intent(this, SyncForegroundService::class.java).apply {
+                                action = SyncForegroundService.ACTION_RELEASE_WAKE_LOCK
+                            }
+                            try {
+                                startService(intent)
+                            } catch (error: Exception) {
+                                Log.w("MainActivity", "Failed to release collect WakeLock", error)
+                            }
                         }
-                        startService(intent)
                         result.success(null)
                     }
 
@@ -172,6 +209,11 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    override fun onDestroy() {
+        SyncForegroundService.onNetworkAvailableListener = null
+        super.onDestroy()
     }
 
     private fun maxHardwareDecoders(mime: String): Int =

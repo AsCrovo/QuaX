@@ -1,5 +1,15 @@
 [
   {
+    "version": "5.3.1",
+    "notes": [
+      "Fixed WSS reverse-tunnel failing to reconnect after transient edge disconnects or half-open TCP drops: added explicit 15 s WebSocket connect timeout (aborting hung HTTP clients cleanly), 80 s receive/pong watchdog forcing reconnect on silent dead sockets, readyState checks in the 35 s heartbeat loop, non-blocking socket teardown, generation-guarded reconnect scheduling, and capped exponential backoff (max 30 s)",
+      "Added immediate tunnel reconnect triggers (resetting backoff) when returning to the foreground, when Android reports network restoration, when tapping Collect now, and via a new Reconnect tunnel action on the collector dashboard",
+      "Enhanced collector server status card to show detailed tunnel state (including retry count and last disconnect reason) and updated SyncForegroundService to keep a dedicated partial WakeLock while running, handle startForeground errors safely, and report network restoration",
+      "Fixed SyncClient caching the remote relay route after 503 collector_offline responses so dual-address clients immediately fall back to LAN instead of staying stuck on an offline relay, and hardened SyncHttpServer against transient accept stream errors",
+      "Fixed Request interval and Round interval input labels truncating under large or handwritten fonts by moving units into InputDecoration suffixText"
+    ]
+  },
+  {
     "version": "5.3.0",
     "notes": [
       "Added built-in three-mode sync architecture in a single APK: Standalone (default, zero background overhead), Collector server (spare device with SQLite v36 archive, LAN HTTP server, Android foreground service, and optional WSS reverse-tunnel relay), and Sync client (primary device with zero direct X requests for group feeds)",

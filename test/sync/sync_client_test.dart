@@ -220,4 +220,100 @@ void main() {
     final search = await client.searchTweets('from:flutterdev');
     expect(search.chains.single.id, 'sr-1', reason: 'Proxy search must decode TweetStatus');
   });
+
+  test('Should clear remote cache and fall back to LAN when relay returns 503 collector_offline', () async {
+    final archive = SyncArchiveStore(Repository.writable);
+    final router = SyncApiRouter(
+      bearerToken: token,
+      archive: archive,
+      configBackend: SqliteSyncConfigBackend(Repository.writable),
+      proxyBackend: _FakeProxy(),
+    );
+    final lanServer = SyncHttpServer(router: router, bindAddress: InternetAddress.loopbackIPv4, port: 0);
+    await lanServer.start();
+    addTearDown(lanServer.stop);
+
+    final offlineRelay = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => offlineRelay.close(force: true));
+    offlineRelay.listen((request) {
+      request.response.statusCode = HttpStatus.serviceUnavailable;
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(jsonEncode({'error': 'collector_offline'}));
+      request.response.close();
+    });
+
+    final client = SyncClient(
+      lanUrl: 'http://127.0.0.1:${lanServer.boundPort}',
+      remoteUrl: 'http://127.0.0.1:${offlineRelay.port}',
+      bearerToken: token,
+      lanTimeout: const Duration(seconds: 2),
+      remoteTimeout: const Duration(seconds: 2),
+    );
+
+    final status = await client.getStatus();
+    expect(status.route.channel, SyncChannelKind.lan,
+        reason: 'Healthy LAN endpoint must serve status when remote relay is offline');
+
+    // Now test when LAN is unreachable and remote returns 503 collector_offline: cache must NOT stick to remote.
+    final deadLanPort = await _reserveUnusedPort();
+    final deadClient = SyncClient(
+      lanUrl: 'http://127.0.0.1:$deadLanPort',
+      remoteUrl: 'http://127.0.0.1:${offlineRelay.port}',
+      bearerToken: token,
+      lanTimeout: const Duration(milliseconds: 400),
+      remoteTimeout: const Duration(seconds: 2),
+    );
+
+    await expectLater(
+      deadClient.getStatus,
+      throwsA(
+        isA<SyncException>()
+            .having((e) => e.errorCode, 'errorCode', 'collector_offline')
+            .having((e) => e.message, 'message', contains('LAN:')),
+      ),
+      reason: 'Offline relay with unreachable LAN must preserve collector_offline and include LAN failure detail',
+    );
+    expect(deadClient.cachedChannel, isNull,
+        reason: '503 collector_offline must never poison or extend the remote route cache');
+
+    // Also verify a cached remote route switches back to LAN immediately on 503 collector_offline.
+    final cachedLanPort = await _reserveUnusedPort();
+    var returnOffline = false;
+    final flappingRelay = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => flappingRelay.close(force: true));
+    flappingRelay.listen((request) {
+      request.response.statusCode = returnOffline ? HttpStatus.serviceUnavailable : HttpStatus.ok;
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(
+        returnOffline
+            ? jsonEncode({'error': 'collector_offline'})
+            : jsonEncode({'ok': true, 'version': '5.3.1', 'uptime_seconds': 1}),
+      );
+      request.response.close();
+    });
+
+    final fallbackClient = SyncClient(
+      lanUrl: 'http://127.0.0.1:$cachedLanPort',
+      remoteUrl: 'http://127.0.0.1:${flappingRelay.port}',
+      bearerToken: token,
+      lanTimeout: const Duration(milliseconds: 500),
+      remoteTimeout: const Duration(seconds: 2),
+      channelCacheTtl: const Duration(minutes: 2),
+    );
+    final remoteOk = await fallbackClient.getStatus();
+    expect(remoteOk.route.channel, SyncChannelKind.remote,
+        reason: 'Healthy relay should be cached when LAN is temporarily down');
+    expect(fallbackClient.cachedChannel, SyncChannelKind.remote);
+
+    final restoredLan = SyncHttpServer(router: router, bindAddress: InternetAddress.loopbackIPv4, port: cachedLanPort);
+    await restoredLan.start();
+    addTearDown(restoredLan.stop);
+    returnOffline = true;
+
+    final res = await fallbackClient.getStatus();
+    expect(res.route.channel, SyncChannelKind.lan,
+        reason: '503 collector_offline on a cached remote route must immediately fall back to healthy LAN');
+    expect(fallbackClient.cachedChannel, SyncChannelKind.lan,
+        reason: 'Successful LAN fallback should update the cached channel back to LAN');
+  });
 }

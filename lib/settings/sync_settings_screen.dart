@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_triple/flutter_triple.dart';
 import 'package:material_ui/material_ui.dart';
@@ -345,9 +347,27 @@ class _SyncSettingsScreenState extends State<SyncSettingsScreen> {
                         value: '${state.gapCount}',
                         warn: state.gapCount > 0,
                       ),
-                      _MetricPill(label: l10n.sync_metric_tunnel, value: _tunnelLabel(l10n, state.tunnelState)),
+                      _MetricPill(
+                        label: l10n.sync_metric_tunnel,
+                        value: _tunnelLabel(l10n, state),
+                        warn: state.settings.relayEnabled &&
+                            state.serverRunning &&
+                            state.tunnelState != SyncTunnelState.connected &&
+                            state.tunnelState != SyncTunnelState.connecting,
+                      ),
                     ],
                   ),
+                  if (state.settings.relayEnabled &&
+                      state.serverRunning &&
+                      state.tunnelState != SyncTunnelState.connected &&
+                      state.tunnelError != null &&
+                      state.tunnelError!.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      l10n.sync_tunnel_last_error(state.tunnelError!),
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(color: colors.error),
+                    ),
+                  ],
                   if (lanUrls.isNotEmpty) ...[
                     const SizedBox(height: 12),
                     Text(
@@ -414,6 +434,14 @@ class _SyncSettingsScreenState extends State<SyncSettingsScreen> {
                         icon: const Icon(Icons.qr_code_2_rounded),
                         label: Text(l10n.sync_copy_pairing),
                       ),
+                      if (state.settings.relayEnabled &&
+                          state.serverRunning &&
+                          state.tunnelState != SyncTunnelState.connected)
+                        OutlinedButton.icon(
+                          onPressed: () => sync.reconnectTunnelNow(force: true),
+                          icon: const Icon(Icons.sync_problem_rounded),
+                          label: Text(l10n.sync_tunnel_reconnect_now),
+                        ),
                       if (!state.ignoringBatteryOptimizations)
                         OutlinedButton.icon(
                           onPressed: () => sync.requestIgnoreBatteryOptimizations(),
@@ -511,6 +539,7 @@ class _SyncSettingsScreenState extends State<SyncSettingsScreen> {
                           keyboardType: TextInputType.number,
                           decoration: InputDecoration(
                             labelText: l10n.sync_request_interval_sec,
+                            suffixText: l10n.sync_unit_seconds,
                             hintText: '90',
                             border: const OutlineInputBorder(),
                             isDense: true,
@@ -524,6 +553,7 @@ class _SyncSettingsScreenState extends State<SyncSettingsScreen> {
                           keyboardType: TextInputType.number,
                           decoration: InputDecoration(
                             labelText: l10n.sync_round_interval_min,
+                            suffixText: l10n.sync_unit_minutes,
                             hintText: '20',
                             border: const OutlineInputBorder(),
                             isDense: true,
@@ -837,10 +867,13 @@ class _SyncSettingsScreenState extends State<SyncSettingsScreen> {
     );
   }
 
-  String _tunnelLabel(L10n l10n, SyncTunnelState state) => switch (state) {
+  String _tunnelLabel(L10n l10n, SyncControllerState state) => switch (state.tunnelState) {
     SyncTunnelState.connected => l10n.sync_tunnel_connected,
-    SyncTunnelState.connecting || SyncTunnelState.reconnecting => l10n.sync_tunnel_connecting,
-    SyncTunnelState.disconnected || SyncTunnelState.stopped => l10n.sync_tunnel_off,
+    SyncTunnelState.connecting => l10n.sync_tunnel_connecting,
+    SyncTunnelState.reconnecting => l10n.sync_tunnel_reconnecting(max(1, state.tunnelAttempt)),
+    SyncTunnelState.disconnected =>
+      state.settings.relayEnabled && state.serverRunning ? l10n.sync_tunnel_disconnected : l10n.sync_tunnel_off,
+    SyncTunnelState.stopped => l10n.sync_tunnel_off,
   };
 }
 

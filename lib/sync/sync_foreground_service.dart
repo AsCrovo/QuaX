@@ -6,9 +6,27 @@ import 'package:flutter/services.dart';
 class SyncForegroundServiceBridge {
   static const MethodChannel _channel = MethodChannel('com.ascrovo.quax/sync_service');
 
+  static bool _handlerInstalled = false;
+  static void Function()? _onNetworkAvailable;
+
   const SyncForegroundServiceBridge();
 
   bool get _supported => Platform.isAndroid;
+
+  /// Registers a callback fired by Android's `ConnectivityManager.NetworkCallback` when the
+  /// default network becomes available again.
+  void setOnNetworkAvailable(void Function()? callback) {
+    if (!_supported) return;
+    _onNetworkAvailable = callback;
+    if (callback != null && !_handlerInstalled) {
+      _handlerInstalled = true;
+      _channel.setMethodCallHandler((call) async {
+        if (call.method == 'onNetworkAvailable') {
+          _onNetworkAvailable?.call();
+        }
+      });
+    }
+  }
 
   Future<bool> startService({
     required String title,

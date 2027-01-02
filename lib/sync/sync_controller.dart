@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show AppLifecycleState;
 
 import 'package:flutter_triple/flutter_triple.dart';
 import 'package:logging/logging.dart';
@@ -28,6 +29,9 @@ class SyncControllerState {
   final SyncCollectorStatus collectorStatus;
   final SyncTunnelState tunnelState;
   final String? tunnelError;
+  final int tunnelAttempt;
+  final DateTime? tunnelLastConnectedAt;
+  final DateTime? tunnelLastReceivedAt;
   final List<String> lanAddresses;
   final int totalRows;
   final int collectedToday;
@@ -55,6 +59,9 @@ class SyncControllerState {
     this.collectorStatus = const SyncCollectorStatus(),
     this.tunnelState = SyncTunnelState.disconnected,
     this.tunnelError,
+    this.tunnelAttempt = 0,
+    this.tunnelLastConnectedAt,
+    this.tunnelLastReceivedAt,
     this.lanAddresses = const [],
     this.totalRows = 0,
     this.collectedToday = 0,
@@ -83,6 +90,9 @@ class SyncControllerState {
     SyncTunnelState? tunnelState,
     String? tunnelError,
     bool clearTunnelError = false,
+    int? tunnelAttempt,
+    DateTime? tunnelLastConnectedAt,
+    DateTime? tunnelLastReceivedAt,
     List<String>? lanAddresses,
     int? totalRows,
     int? collectedToday,
@@ -110,6 +120,9 @@ class SyncControllerState {
     collectorStatus: collectorStatus ?? this.collectorStatus,
     tunnelState: tunnelState ?? this.tunnelState,
     tunnelError: clearTunnelError ? null : (tunnelError ?? this.tunnelError),
+    tunnelAttempt: tunnelAttempt ?? this.tunnelAttempt,
+    tunnelLastConnectedAt: tunnelLastConnectedAt ?? this.tunnelLastConnectedAt,
+    tunnelLastReceivedAt: tunnelLastReceivedAt ?? this.tunnelLastReceivedAt,
     lanAddresses: lanAddresses ?? this.lanAddresses,
     totalRows: totalRows ?? this.totalRows,
     collectedToday: collectedToday ?? this.collectedToday,
@@ -146,6 +159,13 @@ class SyncController extends Store<SyncControllerState> {
   final Duration autoSyncThrottle;
   final DateTime Function() _now;
   final SyncClient Function(SyncSettingsData settings) _clientFactory;
+  final SyncRelayTunnelClient Function(
+    Uri uri,
+    String token,
+    SyncApiRouter router,
+    void Function(SyncTunnelState state, String? error) onStateChanged,
+  )
+  _tunnelFactory;
 
   final _syncCompleted = StreamController<SyncRunResult>.broadcast();
 
@@ -164,18 +184,38 @@ class SyncController extends Store<SyncControllerState> {
     this.foregroundService = const SyncForegroundServiceBridge(),
     this.onConfigPulled,
     bool Function()? hasLocalAccount,
-    this.appVersion = '5.3.0',
+    this.appVersion = '5.3.1',
     this.autoSyncThrottle = defaultAutoSyncThrottle,
     DateTime Function()? now,
     SyncClient Function(SyncSettingsData settings)? clientFactory,
+    SyncRelayTunnelClient Function(
+      Uri uri,
+      String token,
+      SyncApiRouter router,
+      void Function(SyncTunnelState state, String? error) onStateChanged,
+    )?
+    tunnelFactory,
   }) : _hasLocalAccount = hasLocalAccount ?? (() => knownAccounts.isNotEmpty),
        _now = now ?? DateTime.now,
        _clientFactory = clientFactory ?? _defaultClientFactory,
+       _tunnelFactory = tunnelFactory ?? _defaultTunnelFactory,
        super(_initialState(prefs)) {
     if (state.settings.hasClientConfig) {
       _client = _clientFactory(state.settings);
     }
   }
+
+  static SyncRelayTunnelClient _defaultTunnelFactory(
+    Uri uri,
+    String token,
+    SyncApiRouter router,
+    void Function(SyncTunnelState state, String? error) onStateChanged,
+  ) => SyncRelayTunnelClient(
+    relayUri: uri,
+    relayToken: token,
+    router: router,
+    onStateChanged: onStateChanged,
+  );
 
   static SyncControllerState _initialState(BasePrefService prefs) {
     final settings = SyncSettingsData.fromPrefs(prefs);
@@ -388,32 +428,44 @@ class SyncController extends Store<SyncControllerState> {
       if (settings.relayEnabled && settings.relayUrl.isNotEmpty) {
         final uri = Uri.tryParse(settings.relayUrl);
         if (uri != null && (uri.scheme == 'ws' || uri.scheme == 'wss')) {
-          final tunnel = SyncRelayTunnelClient(
-            relayUri: uri,
-            relayToken: settings.serverToken,
-            router: router,
-            onStateChanged: _onTunnelState,
-          );
+          final tunnel = _tunnelFactory(uri, settings.serverToken, router, _onTunnelState);
           _tunnel = tunnel;
           unawaited(tunnel.start());
         }
       }
 
-      await foregroundService.startService(
-        title: 'QuaX Mod Sync Collector',
-        text: _formatNotificationText(collector.status, _tunnel?.state ?? SyncTunnelState.disconnected),
-        autoStart: settings.serverAutoStart,
-      );
+      foregroundService.setOnNetworkAvailable(notifyNetworkAvailable);
+      try {
+        final started = await foregroundService.startService(
+          title: 'QuaX Mod Sync Collector',
+          text: _formatNotificationText(
+            collector.status,
+            _tunnel?.state ?? SyncTunnelState.disconnected,
+            tunnelAttempt: _tunnel?.reconnectAttempt ?? 0,
+          ),
+          autoStart: settings.serverAutoStart,
+        );
+        if (!started) {
+          _log.warning('SyncForegroundService did not report running state');
+        }
+      } catch (error, stackTrace) {
+        _log.warning('Failed to start SyncForegroundService', error, stackTrace);
+      }
       unawaited(collector.start());
 
+      final activeTunnel = _tunnel;
       update(
         state.copyWith(
           settings: settings,
           serverRunning: true,
           serverBusy: false,
           collectorStatus: collector.status,
-          tunnelState: _tunnel?.state ?? SyncTunnelState.disconnected,
-          clearTunnelError: true,
+          tunnelState: activeTunnel?.state ?? SyncTunnelState.disconnected,
+          tunnelError: activeTunnel?.lastError,
+          clearTunnelError: activeTunnel == null || activeTunnel.lastError == null,
+          tunnelAttempt: activeTunnel?.reconnectAttempt ?? 0,
+          tunnelLastConnectedAt: activeTunnel?.lastConnectedAt,
+          tunnelLastReceivedAt: activeTunnel?.lastReceivedAt,
         ),
       );
       await refreshServerDiagnostics();
@@ -440,6 +492,7 @@ class SyncController extends Store<SyncControllerState> {
     if (collector != null) await collector.stop();
     if (tunnel != null) await tunnel.stop();
     if (server != null) await server.stop();
+    foregroundService.setOnNetworkAvailable(null);
     await foregroundService.stopService();
 
     if (!_destroyed) {
@@ -448,6 +501,7 @@ class SyncController extends Store<SyncControllerState> {
           serverRunning: false,
           serverBusy: false,
           tunnelState: SyncTunnelState.stopped,
+          tunnelAttempt: 0,
           clearTunnelError: true,
         ),
       );
@@ -461,8 +515,32 @@ class SyncController extends Store<SyncControllerState> {
     }
   }
 
+  /// Keeps the collector server and relay tunnel alive across background transitions, and
+  /// wakes/probes the tunnel immediately when returning to the foreground.
+  void onAppLifecycleChanged(AppLifecycleState lifecycleState) {
+    if (_destroyed || !isServerMode || !state.serverRunning) return;
+    if (lifecycleState == AppLifecycleState.resumed) {
+      _tunnel?.triggerReconnectNow();
+    }
+  }
+
+  /// Called when Android reports that network connectivity has returned.
+  void notifyNetworkAvailable() {
+    if (_destroyed || !isServerMode || !state.serverRunning) return;
+    _tunnel?.triggerReconnectNow();
+  }
+
+  /// Immediately triggers a relay tunnel reconnect (resetting backoff) when in server mode.
+  void reconnectTunnelNow({bool force = false}) {
+    if (_destroyed || !isServerMode || !state.serverRunning) return;
+    _tunnel?.triggerReconnectNow(force: force);
+  }
+
   /// Runs a single serial collector pass immediately under a temporary WakeLock.
   Future<void> collectNow() async {
+    if (isServerMode && state.serverRunning) {
+      _tunnel?.triggerReconnectNow();
+    }
     final collector = _collector;
     if (collector == null) return;
     await foregroundService.acquireWakeLock();
@@ -493,6 +571,7 @@ class SyncController extends Store<SyncControllerState> {
     final stats = await archive.stats();
     final ignoring = await foregroundService.isIgnoringBatteryOptimizations();
     if (_destroyed) return;
+    final activeTunnel = _tunnel;
     update(
       state.copyWith(
         lanAddresses: ips,
@@ -501,6 +580,12 @@ class SyncController extends Store<SyncControllerState> {
         chunkCount: stats.chunkCount,
         gapCount: stats.gapCount,
         ignoringBatteryOptimizations: ignoring,
+        tunnelState: activeTunnel?.state,
+        tunnelError: activeTunnel?.lastError,
+        clearTunnelError: activeTunnel != null && activeTunnel.lastError == null,
+        tunnelAttempt: activeTunnel?.reconnectAttempt,
+        tunnelLastConnectedAt: activeTunnel?.lastConnectedAt,
+        tunnelLastReceivedAt: activeTunnel?.lastReceivedAt,
       ),
     );
   }
@@ -543,7 +628,7 @@ class SyncController extends Store<SyncControllerState> {
       }
     }
 
-    final future = _executeSync(client);
+    final future = _executeSync(client, forceReprobeLan: !respectThrottle);
     _activeSync = future;
     future.whenComplete(() {
       if (identical(_activeSync, future)) _activeSync = null;
@@ -551,13 +636,14 @@ class SyncController extends Store<SyncControllerState> {
     return future;
   }
 
-  Future<SyncRunResult?> _executeSync(SyncClient client) async {
+  Future<SyncRunResult?> _executeSync(SyncClient client, {bool forceReprobeLan = false}) async {
     update(state.copyWith(syncing: true, clearLastSyncError: true));
     try {
       final sinceSeq = prefs.get<int>(optionSyncClientLastSeq) ?? 0;
       final result = await client.syncAll(
         feedCache: feedCache,
         sinceSeq: sinceSeq,
+        forceReprobeLan: forceReprobeLan,
         persistLastSeq: (nextSeq) async {
           await prefs.set<int>(optionSyncClientLastSeq, nextSeq);
         },
@@ -676,29 +762,38 @@ class SyncController extends Store<SyncControllerState> {
     unawaited(
       foregroundService.updateNotification(
         title: status.alertCode != null ? 'QuaX Mod Sync Alert' : 'QuaX Mod Sync Collector',
-        text: _formatNotificationText(status, state.tunnelState),
+        text: _formatNotificationText(status, state.tunnelState, tunnelAttempt: state.tunnelAttempt),
       ),
     );
   }
 
   void _onTunnelState(SyncTunnelState next, String? error) {
     if (_destroyed) return;
+    final activeTunnel = _tunnel;
+    final attempt = activeTunnel?.reconnectAttempt ?? (next == SyncTunnelState.reconnecting ? state.tunnelAttempt : 0);
     update(
       state.copyWith(
         tunnelState: next,
         tunnelError: error,
         clearTunnelError: error == null,
+        tunnelAttempt: attempt,
+        tunnelLastConnectedAt: activeTunnel?.lastConnectedAt,
+        tunnelLastReceivedAt: activeTunnel?.lastReceivedAt,
       ),
     );
     unawaited(
       foregroundService.updateNotification(
         title: state.collectorStatus.alertCode != null ? 'QuaX Mod Sync Alert' : 'QuaX Mod Sync Collector',
-        text: _formatNotificationText(state.collectorStatus, next),
+        text: _formatNotificationText(state.collectorStatus, next, tunnelAttempt: attempt),
       ),
     );
   }
 
-  String _formatNotificationText(SyncCollectorStatus status, SyncTunnelState tunnelState) {
+  String _formatNotificationText(
+    SyncCollectorStatus status,
+    SyncTunnelState tunnelState, {
+    int tunnelAttempt = 0,
+  }) {
     if (status.alertCode != null) {
       return 'Alert: ${status.alertCode} • Today: ${status.collectedToday}';
     }
@@ -717,7 +812,8 @@ class SyncController extends Store<SyncControllerState> {
         : '${lastPoll.hour.toString().padLeft(2, '0')}:${lastPoll.minute.toString().padLeft(2, '0')}';
     final tunnelLabel = switch (tunnelState) {
       SyncTunnelState.connected => 'Tunnel ON',
-      SyncTunnelState.connecting || SyncTunnelState.reconnecting => 'Tunnel connecting',
+      SyncTunnelState.connecting => 'Tunnel connecting',
+      SyncTunnelState.reconnecting => tunnelAttempt > 0 ? 'Tunnel retrying #$tunnelAttempt' : 'Tunnel retrying',
       SyncTunnelState.disconnected || SyncTunnelState.stopped => 'LAN only',
     };
     return '$phase • Today: ${status.collectedToday} • Last: $pollLabel • $tunnelLabel';

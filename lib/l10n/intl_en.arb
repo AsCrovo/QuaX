@@ -1581,7 +1581,7 @@
   "@sync_relay_url": {},
   "sync_remote_url": "Remote HTTPS relay URL",
   "@sync_remote_url": {},
-  "sync_request_interval_sec": "Request interval (s)",
+  "sync_request_interval_sec": "Request interval",
   "@sync_request_interval_sec": {},
   "sync_reset_resume": "Reset & resume",
   "@sync_reset_resume": {},
@@ -1609,7 +1609,7 @@
   "@sync_role_standalone_desc": {},
   "sync_role_title": "Operating mode",
   "@sync_role_title": {},
-  "sync_round_interval_min": "Round interval (min)",
+  "sync_round_interval_min": "Round interval",
   "@sync_round_interval_min": {},
   "sync_route_lan": "LAN",
   "@sync_route_lan": {},
@@ -1671,8 +1671,32 @@
   "@sync_tunnel_connected": {},
   "sync_tunnel_connecting": "Connecting",
   "@sync_tunnel_connecting": {},
+  "sync_tunnel_disconnected": "Disconnected",
+  "@sync_tunnel_disconnected": {},
+  "sync_tunnel_last_error": "Last disconnect: {error}",
+  "@sync_tunnel_last_error": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
   "sync_tunnel_off": "Off",
   "@sync_tunnel_off": {},
+  "sync_tunnel_reconnect_now": "Reconnect tunnel",
+  "@sync_tunnel_reconnect_now": {},
+  "sync_tunnel_reconnecting": "Reconnecting (#{attempt})",
+  "@sync_tunnel_reconnecting": {
+    "placeholders": {
+      "attempt": {
+        "type": "int"
+      }
+    }
+  },
+  "sync_unit_minutes": "min",
+  "@sync_unit_minutes": {},
+  "sync_unit_seconds": "s",
+  "@sync_unit_seconds": {},
   "sync_up_to_date": "Already up to date",
   "@sync_up_to_date": {},
   "sync_warning_gaps": "Collector reported {count} chunk gap(s) during backfill.",

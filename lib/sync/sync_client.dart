@@ -315,6 +315,7 @@ class SyncClient {
     required int sinceSeq,
     int limit = defaultSyncPageLimit,
     Set<String>? chunkHashes,
+    bool forceReprobeLan = false,
   }) async {
     final safeSince = sinceSeq < 0 ? 0 : sinceSeq;
     final safeLimit = limit.clamp(1, maxSyncPageLimit);
@@ -327,6 +328,7 @@ class SyncClient {
       method: 'GET',
       endpoint: '/v1/sync',
       queryParameters: query,
+      forceReprobeLan: forceReprobeLan,
     );
     return SyncClientPage.fromJson(result.json, result.route);
   }
@@ -339,6 +341,7 @@ class SyncClient {
     required Future<void> Function(int nextSeq) persistLastSeq,
     int limit = defaultSyncPageLimit,
     Set<String>? chunkHashes,
+    bool forceReprobeLan = false,
   }) async {
     var cursor = sinceSeq < 0 ? 0 : sinceSeq;
     var pagesFetched = 0;
@@ -355,6 +358,7 @@ class SyncClient {
         sinceSeq: cursor,
         limit: limit,
         chunkHashes: chunkHashes,
+        forceReprobeLan: forceReprobeLan && pagesFetched == 0,
       );
       pagesFetched++;
       lastRoute = page.route;
@@ -521,6 +525,7 @@ class SyncClient {
     }
 
     Object? lastTransportError;
+    String? lanFailureSummary;
     for (var i = 0; i < candidates.length; i++) {
       final channel = candidates[i];
       final baseUrl = channel == SyncChannelKind.lan ? lanUrl : remoteUrl;
@@ -532,45 +537,71 @@ class SyncClient {
         final raw = await _send(method, uri, timeout: timeout, bodyBytes: bodyBytes);
         stopwatch.stop();
 
-        // Retry on the alternate route if the relay/proxy itself is temporarily unreachable.
+        // Retry on the alternate route if the relay/proxy itself is temporarily unreachable or collector is offline.
         final isGatewayDown =
             raw.statusCode == HttpStatus.badGateway || raw.statusCode == HttpStatus.gatewayTimeout;
-        if (isGatewayDown && i < candidates.length - 1) {
-          lastTransportError = SyncException('Gateway unavailable (${raw.statusCode})', statusCode: raw.statusCode);
-          continue;
+        if (isGatewayDown) {
+          if (channel == SyncChannelKind.remote) _clearRemoteCache();
+          if (i < candidates.length - 1) {
+            lastTransportError = SyncException('Gateway unavailable (${raw.statusCode})', statusCode: raw.statusCode);
+            continue;
+          }
         }
 
-        _cachedChannel = channel;
-        _cachedChannelAt = _now();
-        final route = SyncRouteInfo(
-          channel: channel,
-          baseUrl: baseUrl,
-          latencyMs: stopwatch.elapsedMilliseconds,
-        );
         final decoded = _decodeJsonOrThrow(raw);
+        final isCollectorOffline = channel == SyncChannelKind.remote &&
+            raw.statusCode == HttpStatus.serviceUnavailable &&
+            decoded['error']?.toString() == 'collector_offline';
+        if (isCollectorOffline) {
+          _clearRemoteCache();
+          if (i < candidates.length - 1) {
+            lastTransportError = _mapErrorResponse(raw.statusCode, decoded);
+            continue;
+          }
+          final message = lanFailureSummary == null
+              ? (decoded['message']?.toString() ?? 'collector_offline')
+              : '${decoded['message'] ?? 'collector_offline'} (LAN: $lanFailureSummary)';
+          throw SyncException(
+            message,
+            statusCode: raw.statusCode,
+            errorCode: 'collector_offline',
+          );
+        }
+
         if (raw.statusCode >= 200 && raw.statusCode < 300) {
+          _cachedChannel = channel;
+          _cachedChannelAt = _now();
+          final route = SyncRouteInfo(
+            channel: channel,
+            baseUrl: baseUrl,
+            latencyMs: stopwatch.elapsedMilliseconds,
+          );
           return (json: decoded, route: route);
         }
         throw _mapErrorResponse(raw.statusCode, decoded);
       } on TimeoutException catch (error) {
         stopwatch.stop();
         lastTransportError = error;
+        if (channel == SyncChannelKind.lan) lanFailureSummary = 'timeout (${timeout.inSeconds}s)';
         if (i < candidates.length - 1) continue;
         throw SyncException('Request timed out ($baseUrl)', errorCode: 'timeout');
       } on SocketException catch (error) {
         stopwatch.stop();
         lastTransportError = error;
+        if (channel == SyncChannelKind.lan) lanFailureSummary = error.message;
         if (i < candidates.length - 1) continue;
         throw SyncException('Network unreachable: ${error.message}', errorCode: 'network_error');
       } on HandshakeException catch (error) {
         stopwatch.stop();
         lastTransportError = error;
+        if (channel == SyncChannelKind.lan) lanFailureSummary = 'TLS: ${error.message}';
         if (i < candidates.length - 1) continue;
         throw SyncException('TLS error: ${error.message}', errorCode: 'tls_error');
       } on HttpException catch (error) {
         // dart:io HttpException (e.g. broken pipe / connection closed before full header)
         stopwatch.stop();
         lastTransportError = error;
+        if (channel == SyncChannelKind.lan) lanFailureSummary = error.message;
         if (i < candidates.length - 1) continue;
         throw SyncException('Connection failed: ${error.message}', errorCode: 'connection_error');
       }
@@ -580,6 +611,13 @@ class SyncClient {
       lastTransportError?.toString() ?? 'Unable to reach sync server',
       errorCode: 'unreachable',
     );
+  }
+
+  void _clearRemoteCache() {
+    if (_cachedChannel == SyncChannelKind.remote) {
+      _cachedChannel = null;
+      _cachedChannelAt = null;
+    }
   }
 
   Future<_RawHttpResult> _send(

@@ -8,15 +8,20 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.util.Log
 import androidx.core.app.NotificationCompat
 
 class SyncForegroundService : Service() {
     private var wifiLock: WifiManager.WifiLock? = null
-    private var wakeLock: PowerManager.WakeLock? = null
+    private var keepaliveWakeLock: PowerManager.WakeLock? = null
+    private var collectWakeLock: PowerManager.WakeLock? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -24,6 +29,7 @@ class SyncForegroundService : Service() {
         when (intent?.action) {
             ACTION_STOP -> {
                 saveAutoStart(this, false)
+                unregisterNetworkCallback()
                 releaseLocks()
                 isRunning = false
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -51,7 +57,7 @@ class SyncForegroundService : Service() {
             }
 
             ACTION_RELEASE_WAKE_LOCK -> {
-                releaseWakeLock()
+                releaseCollectWakeLock()
                 return START_STICKY
             }
 
@@ -63,23 +69,35 @@ class SyncForegroundService : Service() {
                 }
                 ensureChannel()
                 val notification = buildNotification(title, text)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    startForeground(
-                        NOTIFICATION_ID,
-                        notification,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-                    )
-                } else {
-                    startForeground(NOTIFICATION_ID, notification)
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        startForeground(
+                            NOTIFICATION_ID,
+                            notification,
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                        )
+                    } else {
+                        startForeground(NOTIFICATION_ID, notification)
+                    }
+                } catch (error: Exception) {
+                    Log.e(TAG, "startForeground failed", error)
+                    unregisterNetworkCallback()
+                    releaseLocks()
+                    isRunning = false
+                    stopSelf()
+                    return START_NOT_STICKY
                 }
-                acquireWifiLock()
                 isRunning = true
+                acquireWifiLock()
+                acquireKeepaliveWakeLock()
+                registerNetworkCallback()
                 return START_STICKY
             }
         }
     }
 
     override fun onDestroy() {
+        unregisterNetworkCallback()
         releaseLocks()
         isRunning = false
         super.onDestroy()
@@ -131,46 +149,111 @@ class SyncForegroundService : Service() {
 
     private fun acquireWifiLock() {
         if (wifiLock?.isHeld == true) return
-        val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
-        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-        } else {
-            @Suppress("DEPRECATION")
-            WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        try {
+            val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLock = wifiManager.createWifiLock(mode, "quax:sync_wifi").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (error: Exception) {
+            Log.w(TAG, "Failed to acquire WifiLock", error)
         }
-        wifiLock = wifiManager.createWifiLock(mode, "quax:sync_wifi").apply {
-            setReferenceCounted(false)
-            acquire()
+    }
+
+    private fun acquireKeepaliveWakeLock() {
+        if (keepaliveWakeLock?.isHeld == true) return
+        try {
+            val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            val lock = keepaliveWakeLock ?: powerManager.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "quax:sync_keepalive",
+            ).apply {
+                setReferenceCounted(false)
+                keepaliveWakeLock = this
+            }
+            lock.acquire()
+        } catch (error: Exception) {
+            Log.w(TAG, "Failed to acquire keepalive WakeLock", error)
         }
     }
 
     private fun acquireTimedWakeLock(timeoutMs: Long) {
-        val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
-        val lock = wakeLock ?: powerManager.newWakeLock(
-            PowerManager.PARTIAL_WAKE_LOCK,
-            "quax:sync_collect",
-        ).apply {
-            setReferenceCounted(false)
-            wakeLock = this
+        try {
+            val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            val lock = collectWakeLock ?: powerManager.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "quax:sync_collect",
+            ).apply {
+                setReferenceCounted(false)
+                collectWakeLock = this
+            }
+            lock.acquire(timeoutMs)
+        } catch (error: Exception) {
+            Log.w(TAG, "Failed to acquire timed collect WakeLock", error)
         }
-        lock.acquire(timeoutMs)
     }
 
-    private fun releaseWakeLock() {
-        wakeLock?.let {
+    private fun releaseCollectWakeLock() {
+        collectWakeLock?.let {
             if (it.isHeld) it.release()
         }
     }
 
+    private fun releaseKeepaliveWakeLock() {
+        keepaliveWakeLock?.let {
+            if (it.isHeld) it.release()
+        }
+        keepaliveWakeLock = null
+    }
+
     private fun releaseLocks() {
-        releaseWakeLock()
+        releaseCollectWakeLock()
+        releaseKeepaliveWakeLock()
         wifiLock?.let {
             if (it.isHeld) it.release()
         }
         wifiLock = null
     }
 
+    private fun registerNetworkCallback() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
+        if (networkCallback != null) return
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    if (isRunning) {
+                        onNetworkAvailableListener?.invoke()
+                    }
+                }
+            }
+            cm.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+        } catch (error: Exception) {
+            Log.w(TAG, "Failed to register network callback", error)
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
+        val callback = networkCallback ?: return
+        networkCallback = null
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            cm.unregisterNetworkCallback(callback)
+        } catch (error: Exception) {
+            Log.w(TAG, "Failed to unregister network callback", error)
+        }
+    }
+
     companion object {
+        private const val TAG = "SyncForegroundService"
         const val ACTION_START = "com.ascrovo.quax.sync.START"
         const val ACTION_STOP = "com.ascrovo.quax.sync.STOP"
         const val ACTION_UPDATE_NOTIFICATION = "com.ascrovo.quax.sync.UPDATE_NOTIFICATION"
@@ -195,6 +278,9 @@ class SyncForegroundService : Service() {
         @Volatile
         var isRunning: Boolean = false
             private set
+
+        @Volatile
+        var onNetworkAvailableListener: (() -> Unit)? = null
 
         fun isAutoStartEnabled(context: Context): Boolean =
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

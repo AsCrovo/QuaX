@@ -354,7 +354,12 @@ Future<void> main() async {
           .then((_) {
             final started = backgroundRefresh.start(WidgetsBinding.instance.lifecycleState);
             // Follows each change from now on, even those that come while the loop reads the feeds
-            AppLifecycleListener(onStateChange: backgroundRefresh.lifecycleChanged);
+            AppLifecycleListener(
+              onStateChange: (state) {
+                backgroundRefresh.lifecycleChanged(state);
+                syncController.onAppLifecycleChanged(state);
+              },
+            );
             return started;
           }),
     );
