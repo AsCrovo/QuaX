@@ -725,6 +725,7 @@ class _CreateBackfillDialogState extends State<_CreateBackfillDialog> {
             children: [
               DropdownButtonFormField<BackfillTargetKind>(
                 initialValue: _kind,
+                isExpanded: true,
                 decoration: InputDecoration(
                   labelText: l10n.sync_backfill_target_kind,
                   border: const OutlineInputBorder(),
@@ -733,19 +734,19 @@ class _CreateBackfillDialogState extends State<_CreateBackfillDialog> {
                 items: [
                   DropdownMenuItem(
                     value: BackfillTargetKind.allGroups,
-                    child: Text(l10n.sync_backfill_target_all_groups),
+                    child: Text(l10n.sync_backfill_target_all_groups, maxLines: 1, overflow: TextOverflow.ellipsis),
                   ),
                   DropdownMenuItem(
                     value: BackfillTargetKind.group,
-                    child: Text(l10n.sync_backfill_target_group),
+                    child: Text(l10n.sync_backfill_target_group, maxLines: 1, overflow: TextOverflow.ellipsis),
                   ),
                   DropdownMenuItem(
                     value: BackfillTargetKind.user,
-                    child: Text(l10n.sync_backfill_target_user),
+                    child: Text(l10n.sync_backfill_target_user, maxLines: 1, overflow: TextOverflow.ellipsis),
                   ),
                   DropdownMenuItem(
                     value: BackfillTargetKind.list,
-                    child: Text(l10n.sync_backfill_target_list),
+                    child: Text(l10n.sync_backfill_target_list, maxLines: 1, overflow: TextOverflow.ellipsis),
                   ),
                 ],
                 onChanged: (next) {
@@ -767,6 +768,7 @@ class _CreateBackfillDialogState extends State<_CreateBackfillDialog> {
                 else
                   DropdownButtonFormField<String>(
                     initialValue: validGroupValue ?? groupItems.first.id,
+                    isExpanded: true,
                     decoration: InputDecoration(
                       labelText: l10n.sync_backfill_target_group,
                       border: const OutlineInputBorder(),
@@ -776,7 +778,11 @@ class _CreateBackfillDialogState extends State<_CreateBackfillDialog> {
                       for (final g in groupItems)
                         DropdownMenuItem(
                           value: g.id,
-                          child: Text(g.isMainFeed ? l10n.following : g.name, overflow: TextOverflow.ellipsis),
+                          child: Text(
+                            g.isMainFeed ? l10n.following : g.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                     ],
                     onChanged: (value) => setState(() => _selectedGroupId = value),
@@ -853,6 +859,7 @@ class _CreateBackfillDialogState extends State<_CreateBackfillDialog> {
               const SizedBox(height: 12),
               DropdownButtonFormField<BackfillScheduleMode>(
                 initialValue: _mode,
+                isExpanded: true,
                 decoration: InputDecoration(
                   labelText: l10n.sync_backfill_mode_label,
                   border: const OutlineInputBorder(),
@@ -861,15 +868,15 @@ class _CreateBackfillDialogState extends State<_CreateBackfillDialog> {
                 items: [
                   DropdownMenuItem(
                     value: BackfillScheduleMode.idleGap,
-                    child: Text(l10n.sync_backfill_mode_idle_gap),
+                    child: Text(l10n.sync_backfill_mode_idle_gap, maxLines: 1, overflow: TextOverflow.ellipsis),
                   ),
                   DropdownMenuItem(
                     value: BackfillScheduleMode.idleWindow,
-                    child: Text(l10n.sync_backfill_mode_idle_window),
+                    child: Text(l10n.sync_backfill_mode_idle_window, maxLines: 1, overflow: TextOverflow.ellipsis),
                   ),
                   DropdownMenuItem(
                     value: BackfillScheduleMode.immediate,
-                    child: Text(l10n.sync_backfill_mode_immediate),
+                    child: Text(l10n.sync_backfill_mode_immediate, maxLines: 1, overflow: TextOverflow.ellipsis),
                   ),
                 ],
                 onChanged: (next) {
@@ -897,6 +904,7 @@ class _CreateBackfillDialogState extends State<_CreateBackfillDialog> {
                     Expanded(
                       child: DropdownButtonFormField<int>(
                         initialValue: _idleStartHour,
+                        isExpanded: true,
                         decoration: InputDecoration(
                           labelText: l10n.sync_backfill_idle_start_hour,
                           border: const OutlineInputBorder(),
@@ -915,6 +923,7 @@ class _CreateBackfillDialogState extends State<_CreateBackfillDialog> {
                     Expanded(
                       child: DropdownButtonFormField<int>(
                         initialValue: _idleEndHour,
+                        isExpanded: true,
                         decoration: InputDecoration(
                           labelText: l10n.sync_backfill_idle_end_hour,
                           border: const OutlineInputBorder(),
@@ -935,6 +944,7 @@ class _CreateBackfillDialogState extends State<_CreateBackfillDialog> {
               const SizedBox(height: 12),
               DropdownButtonFormField<int>(
                 initialValue: _maxPagesPerDay,
+                isExpanded: true,
                 decoration: InputDecoration(
                   labelText: l10n.sync_backfill_max_pages_day,
                   border: const OutlineInputBorder(),
