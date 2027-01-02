@@ -1765,7 +1765,7 @@
       }
     }
   },
-  "sync_retention_days": "Retention (days)",
+  "sync_retention_days": "Retention",
   "@sync_retention_days": {},
   "sync_role_client": "Client",
   "@sync_role_client": {},
@@ -1865,8 +1865,12 @@
       }
     }
   },
+  "sync_unit_days": "days",
+  "@sync_unit_days": {},
   "sync_unit_minutes": "min",
   "@sync_unit_minutes": {},
+  "sync_unit_pages": "pages",
+  "@sync_unit_pages": {},
   "sync_unit_seconds": "s",
   "@sync_unit_seconds": {},
   "sync_up_to_date": "Already up to date",

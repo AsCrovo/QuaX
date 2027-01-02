@@ -6,7 +6,8 @@
       "Server-side backfill paging now runs strictly serially through RequestRegulator until all tweets for the day are fetched, protected by 429 cooldown, 401 circuit breaker, empty-page / empty-cursor termination, seenCursors cycle detection, local-day boundary early stop, pause/cancel checks, and idle-gap / idle-window yielding",
       "Each fetched page is written to sync_post_archive immediately so partial progress is preserved on pause, yield, or restart and can sync incrementally right away",
       "Updated the Create backfill task dialog with an Unlimited pages per day toggle (sends 0, disables the numeric page limit dropdown, and explains serial anti-rate-limit behavior) and displayed Unlimited pages on task cards instead of 0p/day",
-      "Rejected negative max_pages_per_day values in POST /v1/backfill/tasks and client validation"
+      "Rejected negative max_pages_per_day values in POST /v1/backfill/tasks and client validation",
+      "Unified Retention and Max pages per day inputs with concise labels and right-side suffixText units (days / pages) and added isExpanded on quiet-window dropdowns to prevent wide-font truncation"
     ]
   },
   {

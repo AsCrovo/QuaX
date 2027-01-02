@@ -965,6 +965,7 @@ class _CreateBackfillDialogState extends State<_CreateBackfillDialog> {
                 isExpanded: true,
                 decoration: InputDecoration(
                   labelText: l10n.sync_backfill_max_pages_day,
+                  suffixText: l10n.sync_unit_pages,
                   border: const OutlineInputBorder(),
                   isDense: true,
                   enabled: !_unlimitedPages,

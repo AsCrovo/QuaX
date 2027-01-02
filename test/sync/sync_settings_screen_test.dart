@@ -138,6 +138,13 @@ void main() {
 
     expect(
       find.byWidgetPredicate(
+        (w) => w is TextField && w.decoration?.labelText == 'Retention' && w.decoration?.suffixText == 'days',
+      ),
+      findsOneWidget,
+      reason: 'Retention field should use concise label with days unit in suffixText',
+    );
+    expect(
+      find.byWidgetPredicate(
         (w) => w is TextField && w.decoration?.labelText == 'Request interval' && w.decoration?.suffixText == 's',
       ),
       findsOneWidget,
@@ -173,6 +180,13 @@ void main() {
       locale: const Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hans'),
     );
 
+    expect(
+      find.byWidgetPredicate(
+        (w) => w is TextField && w.decoration?.labelText == '归档保留' && w.decoration?.suffixText == '天',
+      ),
+      findsOneWidget,
+      reason: 'Chinese retention field should use concise label with unit in suffixText',
+    );
     expect(
       find.byWidgetPredicate(
         (w) => w is TextField && w.decoration?.labelText == '单次请求间隔' && w.decoration?.suffixText == '秒',

@@ -500,6 +500,7 @@ class _SyncSettingsScreenState extends State<SyncSettingsScreen> {
                           keyboardType: TextInputType.number,
                           decoration: InputDecoration(
                             labelText: l10n.sync_retention_days,
+                            suffixText: l10n.sync_unit_days,
                             hintText: '14',
                             border: const OutlineInputBorder(),
                             isDense: true,
@@ -580,6 +581,7 @@ class _SyncSettingsScreenState extends State<SyncSettingsScreen> {
                   const SizedBox(height: 12),
                   DropdownButtonFormField<SyncQuietSetting>(
                     initialValue: _quietSetting,
+                    isExpanded: true,
                     decoration: InputDecoration(
                       labelText: l10n.sync_quiet_mode,
                       border: const OutlineInputBorder(),
@@ -601,6 +603,7 @@ class _SyncSettingsScreenState extends State<SyncSettingsScreen> {
                         Expanded(
                           child: DropdownButtonFormField<int>(
                             initialValue: _quietStartHour,
+                            isExpanded: true,
                             decoration: InputDecoration(
                               labelText: l10n.sync_quiet_start,
                               border: const OutlineInputBorder(),
@@ -619,6 +622,7 @@ class _SyncSettingsScreenState extends State<SyncSettingsScreen> {
                         Expanded(
                           child: DropdownButtonFormField<int>(
                             initialValue: _quietEndHour,
+                            isExpanded: true,
                             decoration: InputDecoration(
                               labelText: l10n.sync_quiet_end,
                               border: const OutlineInputBorder(),

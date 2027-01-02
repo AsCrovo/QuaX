@@ -248,6 +248,8 @@ void main() {
     final pagesDropdown = tester.widget<DropdownButtonFormField<int>>(
       find.byType(DropdownButtonFormField<int>).last,
     );
+    expect(pagesDropdown.decoration.labelText, 'Max pages per day');
+    expect(pagesDropdown.decoration.suffixText, 'pages');
     expect(pagesDropdown.onChanged, isNull, reason: 'Numeric dropdown must be disabled when unlimited is on');
 
     await tester.tap(find.text('Create task'));
