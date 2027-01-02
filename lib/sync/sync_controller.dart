@@ -445,7 +445,7 @@ class SyncController extends Store<SyncControllerState> {
         statusProvider: () => _collector?.status ?? const SyncCollectorStatus(),
         tunnelStatusProvider: () =>
             _tunnel?.toStatusJson() ?? const {'state': 'disconnected', 'connected': false},
-        estimateBackfillUnits: backfillService == null ? null : backfillService.estimateTotalUnits,
+        estimateBackfillUnits: backfillService?.estimateTotalUnits,
         onBackfillTaskChanged: (_) => _collector?.wakeNow(),
       );
 
