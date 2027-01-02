@@ -15,7 +15,7 @@
   - 桌面显示名：`QuaX Mod`（[`android/app/src/main/res/values/string.xml`](android/app/src/main/res/values/string.xml)）。
 - **版本规则**：[`pubspec.yaml`](pubspec.yaml) `versionName+buildNumber`（如 `5.0.4+40000305`），Release tag 使用 **`quax-mod-v<versionName>`** 避免与上游 `v*` tag 冲突。
 - **固定签名**：
-  - 本地备份：`C:\Users\As\.android\quax-release.keystore`（**严禁提交进任何 Git 仓库**）。
+  - 本地备份：`<USER_HOME>\.android\quax-release.keystore`（**严禁提交进任何 Git 仓库**）。
   - GitHub Actions Secrets：`SIGNING_KEY_B64`、`KEY_STORE_PASSWORD`、`KEY_PASSWORD`、`KEY_ALIAS`。
   - 必须保持签名一致，才能覆盖升级并保留本地 SQLite 数据与 `flutter_secure_storage` 中的 X 登录态。
 
@@ -84,7 +84,7 @@
   - 触发：`push` 到 `master` + `workflow_dispatch`
   - 步骤：`./build.sh sources` → `flutter analyze` → `flutter test` → 还原签名 keystore → `./build.sh release arm64-v8a` → 上传 Artifact
   - 已移除上游不适用于 fork 的 workflows。
-- **本地产物目录**：`D:\orca\QuaX\dist\`（已加入 `.gitignore`，仅保留最新一版 APK）。
+- **本地产物目录**：`./dist/`（已加入 `.gitignore`，仅保留最新一版 APK）。
 - **发布步骤**：
   1. 确认 CI run 全绿后下载 `arm64-v8a` Release APK 至 `dist/quax-mod-v<ver>-arm64-v8a-release.apk`。
   2. 核验包名（`com.ascrovo.quax`）、版本号、签名证书 SHA-256 与 keystore 一致。
