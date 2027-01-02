@@ -110,19 +110,24 @@ void main() {
           // Simulate a transient edge close shortly after connecting.
           await Future<void>.delayed(const Duration(milliseconds: 50));
           await ws.close(WebSocketStatus.goingAway, 'edge_closed');
-        } else if (!secondConnected.isCompleted) {
-          secondConnected.complete();
         }
       }),
     );
 
     final events = <(SyncTunnelState, String?)>[];
+    var sawReconnecting = false;
     final tunnel = SyncRelayTunnelClient(
       relayUri: Uri.parse('ws://127.0.0.1:${server.port}/quax-sync/tunnel'),
       router: _makeRouter(),
       reconnectBase: const Duration(milliseconds: 25),
       reconnectMax: const Duration(milliseconds: 100),
-      onStateChanged: (state, error) => events.add((state, error)),
+      onStateChanged: (state, error) {
+        events.add((state, error));
+        if (state == SyncTunnelState.reconnecting) sawReconnecting = true;
+        if (sawReconnecting && state == SyncTunnelState.connected && !secondConnected.isCompleted) {
+          secondConnected.complete();
+        }
+      },
     );
     addTearDown(tunnel.stop);
 
@@ -142,16 +147,15 @@ void main() {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));
 
-    final secondConnected = Completer<void>();
     unawaited(
       server.forEach((request) async {
         await WebSocketTransformer.upgrade(request);
-        if (!secondConnected.isCompleted) secondConnected.complete();
       }),
     );
 
     var connectCalls = 0;
     final errors = <String?>[];
+    final connected = Completer<void>();
     final tunnel = SyncRelayTunnelClient(
       relayUri: Uri.parse('ws://127.0.0.1:${server.port}/quax-sync/tunnel'),
       router: _makeRouter(),
@@ -166,12 +170,17 @@ void main() {
         }
         return WebSocket.connect(url, headers: headers);
       },
-      onStateChanged: (_, error) => errors.add(error),
+      onStateChanged: (state, error) {
+        errors.add(error);
+        if (state == SyncTunnelState.connected && !connected.isCompleted) {
+          connected.complete();
+        }
+      },
     );
     addTearDown(tunnel.stop);
 
     await tunnel.start();
-    await secondConnected.future.timeout(const Duration(seconds: 3));
+    await connected.future.timeout(const Duration(seconds: 3));
 
     expect(connectCalls, 2, reason: 'Hung first connect attempt must time out and trigger retry');
     expect(errors, contains('connect_timeout'),
@@ -184,7 +193,6 @@ void main() {
     addTearDown(() => server.close(force: true));
 
     var connectionCount = 0;
-    final secondConnected = Completer<void>();
     final sockets = <WebSocket>[];
     addTearDown(() async {
       for (final ws in sockets) {
@@ -209,12 +217,13 @@ void main() {
               ws.add(jsonEncode({'type': 'pong', 'ts': frame['ts']}));
             }
           });
-          if (!secondConnected.isCompleted) secondConnected.complete();
         }
       }),
     );
 
     final errors = <String?>[];
+    var sawHeartbeatTimeout = false;
+    final reconnected = Completer<void>();
     final tunnel = SyncRelayTunnelClient(
       relayUri: Uri.parse('ws://127.0.0.1:${server.port}/quax-sync/tunnel'),
       router: _makeRouter(),
@@ -222,12 +231,18 @@ void main() {
       pongTimeout: const Duration(milliseconds: 160),
       reconnectBase: const Duration(milliseconds: 25),
       reconnectMax: const Duration(milliseconds: 100),
-      onStateChanged: (_, error) => errors.add(error),
+      onStateChanged: (state, error) {
+        errors.add(error);
+        if (error == 'heartbeat_timeout') sawHeartbeatTimeout = true;
+        if (sawHeartbeatTimeout && state == SyncTunnelState.connected && !reconnected.isCompleted) {
+          reconnected.complete();
+        }
+      },
     );
     addTearDown(tunnel.stop);
 
     await tunnel.start();
-    await secondConnected.future.timeout(const Duration(seconds: 3));
+    await reconnected.future.timeout(const Duration(seconds: 3));
 
     expect(errors, contains('heartbeat_timeout'),
         reason: 'Silent socket with no pong or incoming frames must trigger heartbeat_timeout');
@@ -239,15 +254,14 @@ void main() {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));
 
-    final connected = Completer<void>();
     unawaited(
       server.forEach((request) async {
         await WebSocketTransformer.upgrade(request);
-        if (!connected.isCompleted) connected.complete();
       }),
     );
 
     var connectCalls = 0;
+    final connected = Completer<void>();
     final tunnel = SyncRelayTunnelClient(
       relayUri: Uri.parse('ws://127.0.0.1:${server.port}/quax-sync/tunnel'),
       router: _makeRouter(),
@@ -259,6 +273,11 @@ void main() {
           return Future<WebSocket>.error(const SocketException('offline'));
         }
         return WebSocket.connect(url, headers: headers);
+      },
+      onStateChanged: (state, _) {
+        if (state == SyncTunnelState.connected && !connected.isCompleted) {
+          connected.complete();
+        }
       },
     );
     addTearDown(tunnel.stop);
