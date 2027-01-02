@@ -158,7 +158,7 @@ class SyncController extends Store<SyncControllerState> {
   final SyncConfigBackend configBackend;
   final SyncForegroundServiceBridge foregroundService;
   final Future<void> Function()? onConfigPulled;
-  final Future<Set<String>> Function()? _loadLiveChunkHashes;
+  final Future<Set<String>> Function()? loadLiveChunkHashes;
   final bool Function() _hasLocalAccount;
   final String appVersion;
   final Duration autoSyncThrottle;
@@ -188,7 +188,7 @@ class SyncController extends Store<SyncControllerState> {
     required this.configBackend,
     this.foregroundService = const SyncForegroundServiceBridge(),
     this.onConfigPulled,
-    Future<Set<String>> Function()? loadLiveChunkHashes,
+    this.loadLiveChunkHashes,
     bool Function()? hasLocalAccount,
     this.appVersion = '5.3.2',
     this.autoSyncThrottle = defaultAutoSyncThrottle,
@@ -201,8 +201,7 @@ class SyncController extends Store<SyncControllerState> {
       void Function(SyncTunnelState state, String? error) onStateChanged,
     )?
     tunnelFactory,
-  }) : _loadLiveChunkHashes = loadLiveChunkHashes,
-       _hasLocalAccount = hasLocalAccount ?? (() => knownAccounts.isNotEmpty),
+  }) : _hasLocalAccount = hasLocalAccount ?? (() => knownAccounts.isNotEmpty),
        _now = now ?? DateTime.now,
        _clientFactory = clientFactory ?? _defaultClientFactory,
        _tunnelFactory = tunnelFactory ?? _defaultTunnelFactory,
@@ -824,7 +823,7 @@ class SyncController extends Store<SyncControllerState> {
   }
 
   Future<Set<String>> _resolveLiveChunkHashes() async {
-    final loader = _loadLiveChunkHashes;
+    final loader = loadLiveChunkHashes;
     if (loader != null) return loader();
     return feedCache.liveHashes ?? const <String>{};
   }
