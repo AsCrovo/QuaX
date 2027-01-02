@@ -25,12 +25,17 @@ class ShownFeed {
   /// Grows at each rebuild, so that a next page asked before one is dropped.
   final int generation;
 
+  /// Whether posts older than the newest non-null chunk frontier are held back.
+  /// Disabled in sync-client mode where remote X paging is unavailable to fill gaps.
+  final bool holdBackOlderThanFrontier;
+
   const ShownFeed({
     this.shown = const [],
     this.held = const [],
     this.hashes = const {},
     this.positions = const {},
     this.generation = 0,
+    this.holdBackOlderThanFrontier = true,
   });
 
   /// The chunk whose next page comes next: the one with the newest frontier.
@@ -40,20 +45,30 @@ class ShownFeed {
   bool get hasMore => nextPageChunk != null;
 
   /// The list built again from the [cache] of the chunks.
-  ShownFeed rebuild(Map<String, List<CachedPage>> cache) {
+  ShownFeed rebuild(Map<String, List<CachedPage>> cache, {bool? holdBackOlderThanFrontier}) {
+    final effectiveHoldBack = holdBackOlderThanFrontier ?? this.holdBackOlderThanFrontier;
     final cached = {for (final hash in hashes) hash: cache[hash] ?? const <CachedPage>[]};
     final positions = {
       for (final entry in cached.entries.where((entry) => entry.value.isNotEmpty))
         entry.key: (cursor: entry.value.last.cursor, oldest: _oldestOf(entry.value.expand((page) => page.chains))),
     };
     final posts = sortChainsNewestFirst(unseenChains(cached.values.expand((pages) => pages.expand((p) => p.chains))));
-    return _split(posts, positions, generation: generation + 1);
+    return _split(
+      posts,
+      positions,
+      generation: generation + 1,
+      holdBackOlderThanFrontier: effectiveHoldBack,
+    );
   }
 
   /// Rebuilds from [cache] while keeping already-shown posts and the reading anchor visible when overlapping.
   /// Prevents cache trimming and multi-chunk frontier shifts from dropping or holding back the reading position.
-  PreservedRebuildResult rebuildPreservingPosition(Map<String, List<CachedPage>> cache) {
-    final rebuilt = rebuild(cache);
+  PreservedRebuildResult rebuildPreservingPosition(
+    Map<String, List<CachedPage>> cache, {
+    bool? holdBackOlderThanFrontier,
+  }) {
+    final effectiveHoldBack = holdBackOlderThanFrontier ?? this.holdBackOlderThanFrontier;
+    final rebuilt = rebuild(cache, holdBackOlderThanFrontier: effectiveHoldBack);
     if (shown.isEmpty) return (feed: rebuilt, fellBackToLatest: false);
 
     final rebuiltAll = [...rebuilt.shown, ...rebuilt.held];
@@ -65,6 +80,7 @@ class ShownFeed {
           hashes: hashes,
           positions: positions,
           generation: rebuilt.generation,
+          holdBackOlderThanFrontier: effectiveHoldBack,
         ),
         fellBackToLatest: false,
       );
@@ -77,20 +93,25 @@ class ShownFeed {
     }
 
     final newChains = unseenChains(rebuiltAll, [...shown, ...held]);
+    final releasedHeld = unseenChains(rebuilt.shown, [...shown, ...newChains]);
+    final nextHeld = unseenChains(rebuilt.held, [...shown, ...newChains, ...releasedHeld]);
     final mergedPositions = <String, ChunkPosition>{
       for (final entry in rebuilt.positions.entries)
         entry.key: _keepOlderPosition(positions[entry.key], entry.value),
       for (final entry in positions.entries)
         if (hashes.contains(entry.key) && !rebuilt.positions.containsKey(entry.key)) entry.key: entry.value,
     };
-    final mergedShown = newChains.isEmpty ? shown : sortChainsNewestFirst([...newChains, ...shown]);
+    final mergedShown = (newChains.isEmpty && releasedHeld.isEmpty)
+        ? shown
+        : sortChainsNewestFirst([...newChains, ...releasedHeld, ...shown]);
     return (
       feed: ShownFeed(
         shown: mergedShown,
-        held: held,
+        held: nextHeld,
         hashes: hashes,
         positions: mergedPositions,
         generation: rebuilt.generation,
+        holdBackOlderThanFrontier: effectiveHoldBack,
       ),
       fellBackToLatest: false,
     );
@@ -107,6 +128,7 @@ class ShownFeed {
       posts,
       {...positions, hash: (cursor: cursor, oldest: oldest)},
       generation: generation,
+      holdBackOlderThanFrontier: holdBackOlderThanFrontier,
     );
     return next._copy(shown: [...shown, ...next.shown]);
   }
@@ -115,7 +137,12 @@ class ShownFeed {
   ShownFeed withChunks(Set<String> hashes) {
     final kept = Map.fromEntries(positions.entries.where((entry) => hashes.contains(entry.key)));
     // A chunk gone may have set the frontier: the posts it held back show
-    final released = _copy(hashes: hashes)._split(held, kept, generation: generation);
+    final released = _copy(hashes: hashes)._split(
+      held,
+      kept,
+      generation: generation,
+      holdBackOlderThanFrontier: holdBackOlderThanFrontier,
+    );
     return released._copy(shown: [...shown, ...released.shown]);
   }
 
@@ -124,8 +151,9 @@ class ShownFeed {
     List<TweetChain> posts,
     Map<String, ChunkPosition> positions, {
     required int generation,
+    required bool holdBackOlderThanFrontier,
   }) {
-    final frontier = _frontierOf(positions);
+    final frontier = holdBackOlderThanFrontier ? _frontierOf(positions) : null;
     bool showable(TweetChain chain) => frontier == null || !_isBefore(_timeOf(chain), frontier);
     return ShownFeed(
       shown: posts.where(showable).toList(),
@@ -133,6 +161,7 @@ class ShownFeed {
       hashes: hashes,
       positions: positions,
       generation: generation,
+      holdBackOlderThanFrontier: holdBackOlderThanFrontier,
     );
   }
 
@@ -149,6 +178,7 @@ class ShownFeed {
     hashes: hashes ?? this.hashes,
     positions: positions ?? this.positions,
     generation: generation,
+    holdBackOlderThanFrontier: holdBackOlderThanFrontier,
   );
 }
 

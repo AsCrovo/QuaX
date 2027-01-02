@@ -1,5 +1,16 @@
 [
   {
+    "version": "5.3.2",
+    "notes": [
+      "Fixed collector-mode foreground/manual refreshes writing fresh posts only to feed_group_chunk without archiving them into sync_post_archive: added BackgroundRefreshModel.onFirstPage archiving (advancing watermarks only on overlap so gaps stay queued for backfill) and zero-request local page-0 seeding on server start / Collect now",
+      "Fixed silent data loss when chunk hashes differed between devices: SyncClient.syncAll now detects unmatched chunk hashes via FeedCache.liveHashes, refuses to advance lastSyncedSeq when all fetched items are unmatched, and shows a Pull config mismatch warning",
+      "Fixed SyncController.pullConfig leaving lastSyncedSeq stuck past previously skipped posts: resetting lastSyncedSeq to 0 whenever pulled config introduces new or changed chunk hashes so archived posts catch up automatically",
+      "Fixed cross-device chunk_hash drift for subscriptions sharing identical second-truncated createdAt timestamps by adding deterministic (createdAt, SubscriptionKind.index, id) sorting in feedChunksOf",
+      "Fixed ShownFeed frontier holdback hiding synced posts in sync-client mode (where remote X paging is disabled) behind stale cursors from other chunks, released newly unheld posts inside rebuildPreservingPosition, and synced collector chunk_states.last_polled_at monotonically to feed_group_chunk_refresh even for 0-new-post chunks",
+      "Fixed SyncCollectorService selecting an old pinned tweet as newestPostId on page 1, fixed sortChainsNewestFirst using tweets[0] instead of the newest tweet in a thread with a strict weak ordering, and added automatic cursor reset when a collector archive is rebuilt (sinceSeq > latestSeq)"
+    ]
+  },
+  {
     "version": "5.3.1",
     "notes": [
       "Fixed WSS reverse-tunnel failing to reconnect after transient edge disconnects or half-open TCP drops: added explicit 15 s WebSocket connect timeout (aborting hung HTTP clients cleanly), 80 s receive/pong watchdog forcing reconnect on silent dead sockets, readyState checks in the 35 s heartbeat loop, non-blocking socket teardown, generation-guarded reconnect scheduling, and capped exponential backoff (max 30 s)",

@@ -1246,6 +1246,8 @@
   "@sync_unit_seconds": {},
   "sync_up_to_date": "已是最新",
   "@sync_up_to_date": {},
+  "sync_warning_chunk_mismatch": "本机订阅与采集端不一致（{count} 个分片未匹配），请点击“拉取配置”后重新同步。",
+  "@sync_warning_chunk_mismatch": {},
   "sync_warning_gaps": "采集端回填时发现 {count} 个分片存在断层。",
   "@sync_warning_gaps": {},
   "sync_warning_truncated": "部分更早的归档记录在本机同步前已被清理。",

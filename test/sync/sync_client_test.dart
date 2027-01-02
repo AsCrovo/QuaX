@@ -2,15 +2,22 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pref/pref.dart';
 import 'package:quax/client/client.dart';
+import 'package:quax/constants.dart';
+import 'package:quax/database/entities.dart';
 import 'package:quax/database/repository.dart';
 import 'package:quax/group/feed_cache.dart';
+import 'package:quax/group/feed_chunk.dart';
 import 'package:quax/group/shown_feed.dart';
+import 'package:quax/group/shown_feed_model.dart';
 import 'package:quax/profile/profile_model.dart';
 import 'package:quax/sync/sync_api_router.dart';
 import 'package:quax/sync/sync_archive_store.dart';
 import 'package:quax/sync/sync_client.dart';
+import 'package:quax/sync/sync_config.dart';
 import 'package:quax/sync/sync_config_service.dart';
+import 'package:quax/sync/sync_controller.dart';
 import 'package:quax/sync/sync_http_server.dart';
 import 'package:quax/user.dart';
 
@@ -315,5 +322,287 @@ void main() {
         reason: '503 collector_offline on a cached remote route must immediately fall back to healthy LAN');
     expect(fallbackClient.cachedChannel, SyncChannelKind.lan,
         reason: 'Successful LAN fallback should update the cached channel back to LAN');
+  });
+
+  test('Should sync chunk_states monotonically to feed_group_chunk_refresh even with 0 new posts', () async {
+    const hash = 'chunk-polled-empty';
+    final oldTime = DateTime.utc(2027, 1, 2, 8, 0);
+    final freshPolled = DateTime.utc(2027, 1, 2, 12, 0);
+    final archive = SyncArchiveStore(Repository.writable, now: () => freshPolled);
+    await archive.updateChunkState(
+      chunkHash: hash,
+      lastPolledAt: freshPolled,
+      lastAttemptedAt: freshPolled,
+      newestPostId: 'p1',
+    );
+
+    final router = SyncApiRouter(
+      bearerToken: token,
+      archive: archive,
+      configBackend: SqliteSyncConfigBackend(Repository.writable),
+      proxyBackend: _FakeProxy(),
+    );
+    final server = SyncHttpServer(router: router, bindAddress: InternetAddress.loopbackIPv4, port: 0);
+    await server.start();
+    addTearDown(server.stop);
+
+    final feedCache = FeedCache(Repository.writable);
+    await feedCache.recordRefreshed(hash, oldTime, hasUnrelatedPosts: true);
+
+    final client = SyncClient(
+      lanUrl: 'http://127.0.0.1:${server.boundPort}',
+      remoteUrl: '',
+      bearerToken: token,
+    );
+
+    final result = await client.syncAll(
+      feedCache: feedCache,
+      sinceSeq: 0,
+      persistLastSeq: (_) async {},
+    );
+    expect(result.fetchedItems, 0, reason: 'No new archive rows exist for this polled chunk');
+    final times = await feedCache.refreshTimes();
+    expect(times[hash]?.refreshedAt?.toUtc(), freshPolled,
+        reason: 'Collector last_polled_at must update feed_group_chunk_refresh even when 0 new posts arrive');
+    expect(await feedCache.chunksWithUnrelatedPosts([hash]), {hash},
+        reason: 'Monotonic sync refresh update must preserve has_unrelated_posts');
+
+    // Verify older collector timestamp never moves local refreshed_at backwards.
+    await archive.updateChunkState(
+      chunkHash: hash,
+      lastPolledAt: oldTime,
+      lastAttemptedAt: oldTime,
+    );
+    await client.syncAll(
+      feedCache: feedCache,
+      sinceSeq: 0,
+      persistLastSeq: (_) async {},
+    );
+    expect((await feedCache.refreshTimes())[hash]?.refreshedAt?.toUtc(), freshPolled,
+        reason: 'Older collector last_polled_at must never regress local refreshed_at');
+  });
+
+  test('Should hold lastSyncedSeq on unmatched chunk_hash and recover after aligning config hashes', () async {
+    final db = await Repository.writable();
+    final sub = UserSubscription(
+      id: 'u1',
+      screenName: 'alice',
+      name: 'Alice',
+      profileImageUrlHttps: null,
+      verified: false,
+      createdAt: DateTime(2026, 1, 1, 10, 0, 0),
+      inFeed: true,
+    );
+    await db.insert(tableSubscription, sub.toMap());
+    final serverHash = feedChunksOf(
+      SubscriptionGroupGet(
+        id: '-1',
+        name: 'All',
+        icon: '',
+        subscriptions: [sub],
+        includeReplies: true,
+        includeRetweets: true,
+      ),
+    ).single.hash;
+
+    const clientHash = 'local-mismatched-hash';
+    final archive = SyncArchiveStore(Repository.writable, now: () => DateTime.utc(2027, 1, 2, 12, 0));
+    await archive.appendChains(serverHash, [_chain('fresh-3m', DateTime.utc(2027, 1, 2, 11, 57))]);
+
+    final router = SyncApiRouter(
+      bearerToken: token,
+      archive: archive,
+      configBackend: SqliteSyncConfigBackend(Repository.writable),
+      proxyBackend: _FakeProxy(),
+    );
+    final server = SyncHttpServer(router: router, bindAddress: InternetAddress.loopbackIPv4, port: 0);
+    await server.start();
+    addTearDown(server.stop);
+
+    // Simulate client having a different chunk hash (before Pull config).
+    await db.update(
+      tableSubscription,
+      {'created_at': sqliteDateFormat.format(DateTime(2026, 6, 1, 10, 0, 0))},
+      where: 'id = ?',
+      whereArgs: ['u1'],
+    );
+    final feedCache = FeedCache(Repository.writable);
+    await feedCache.purgeOrphans();
+    expect(feedCache.liveHashes, isNot(contains(serverHash)),
+        reason: 'Mismatched createdAt produces a different local chunk hash before pullConfig');
+
+    final client = SyncClient(
+      lanUrl: 'http://127.0.0.1:${server.boundPort}',
+      remoteUrl: '',
+      bearerToken: token,
+    );
+    final seqWrites = <int>[];
+    final mismatchResult = await client.syncAll(
+      feedCache: feedCache,
+      sinceSeq: 0,
+      persistLastSeq: (seq) async => seqWrites.add(seq),
+    );
+    expect(mismatchResult.unmatchedChunkHashes, {serverHash},
+        reason: 'Unmatched server chunk hash must be reported instead of silently dropped');
+    expect(mismatchResult.lastSyncedSeq, 0,
+        reason: 'When 100% of fetched items are unmatched, lastSyncedSeq must not advance');
+    expect(seqWrites, isEmpty, reason: 'persistLastSeq must not be called for an all-unmatched batch');
+
+    // Now test SyncController.pullConfig resetting lastSyncedSeq when chunk hashes change.
+    final prefs = PrefServiceCache(
+      defaults: {
+        ...syncPrefDefaults,
+        optionSyncRole: 'client',
+        optionSyncClientLanUrl: 'http://127.0.0.1:${server.boundPort}',
+        optionSyncClientToken: token,
+        optionSyncClientLastSeq: 99,
+      },
+    );
+    var currentLive = <String>{clientHash};
+    final alignedController = SyncController(
+      prefs: prefs,
+      feedCache: feedCache,
+      archive: archive,
+      configBackend: SqliteSyncConfigBackend(Repository.writable, prefs: prefs),
+      onConfigPulled: () async {
+        currentLive = {serverHash};
+      },
+      loadLiveChunkHashes: () async => currentLive,
+    );
+    addTearDown(alignedController.destroy);
+
+    await alignedController.pullConfig();
+    expect(prefs.get<int>(optionSyncClientLastSeq), 0,
+        reason: 'pullConfig introducing new or changed chunk hashes must reset lastSyncedSeq to 0');
+  });
+
+  test('Should auto-reset cursor when collector archive was rebuilt with sinceSeq > latestSeq', () async {
+    const hash = 'chunk-reset';
+    final archive = SyncArchiveStore(Repository.writable, now: () => DateTime.utc(2027, 1, 2, 12, 0));
+    await archive.appendChains(hash, [
+      _chain('rebuilt-1', DateTime.utc(2027, 1, 2, 11, 55)),
+      _chain('rebuilt-2', DateTime.utc(2027, 1, 2, 11, 58)),
+    ]);
+
+    final router = SyncApiRouter(
+      bearerToken: token,
+      archive: archive,
+      configBackend: SqliteSyncConfigBackend(Repository.writable),
+      proxyBackend: _FakeProxy(),
+    );
+    final server = SyncHttpServer(router: router, bindAddress: InternetAddress.loopbackIPv4, port: 0);
+    await server.start();
+    addTearDown(server.stop);
+
+    final feedCache = FeedCache(Repository.writable);
+    final client = SyncClient(
+      lanUrl: 'http://127.0.0.1:${server.boundPort}',
+      remoteUrl: '',
+      bearerToken: token,
+    );
+    final seqWrites = <int>[];
+    final result = await client.syncAll(
+      feedCache: feedCache,
+      sinceSeq: 500,
+      persistLastSeq: (seq) async => seqWrites.add(seq),
+    );
+
+    expect(result.truncated, isTrue, reason: 'Rebuilt archive behind client cursor must report truncated');
+    expect(result.addedPosts, 2, reason: 'Client must automatically re-sync from seq 0 and merge rebuilt posts');
+    expect(result.lastSyncedSeq, 2, reason: 'Client cursor must reset down to the new latestSeq');
+    expect(seqWrites, [2], reason: 'Persisted cursor must reflect the rebuilt archive latestSeq');
+  });
+
+  test('Should archive server foreground page immediately without hiding non-overlapping gaps', () async {
+    const hash = 'chunk-fg-archive';
+    final now = DateTime.utc(2027, 1, 2, 12, 0);
+    final prefs = PrefServiceCache(defaults: {...syncPrefDefaults, optionSyncRole: 'server'});
+    final archive = SyncArchiveStore(Repository.writable, now: () => now);
+    final controller = SyncController(
+      prefs: prefs,
+      feedCache: FeedCache(Repository.writable),
+      archive: archive,
+      configBackend: SqliteSyncConfigBackend(Repository.writable, prefs: prefs),
+      now: () => now,
+    );
+    addTearDown(controller.destroy);
+
+    // Seed an older collector watermark first.
+    await archive.updateChunkState(
+      chunkHash: hash,
+      lastPolledAt: now.subtract(const Duration(hours: 3)),
+      lastAttemptedAt: now.subtract(const Duration(hours: 3)),
+      newestPostId: '100',
+    );
+
+    // Foreground fetch returns a brand-new post (3 min ago) that does not overlap '100'.
+    final nonOverlapInserted = await controller.archiveFetchedFirstPage(
+      hash,
+      TweetStatus(chains: [_chain('300', now.subtract(const Duration(minutes: 3)))], cursorBottom: 'c1', cursorTop: null),
+    );
+    expect(nonOverlapInserted, 1, reason: 'Fresh foreground page must be immediately archived in server mode');
+    expect((await archive.getChunkState(hash))?.newestPostId, '100',
+        reason: 'Non-overlapping foreground page must not hide the gap from collector backfill');
+
+    // Overlapping foreground page safely advances the watermark.
+    await controller.archiveFetchedFirstPage(
+      hash,
+      TweetStatus(
+        chains: [
+          _chain('301', now.subtract(const Duration(minutes: 1))),
+          _chain('100', now.subtract(const Duration(hours: 3))),
+        ],
+        cursorBottom: 'c1',
+        cursorTop: null,
+      ),
+    );
+    expect((await archive.getChunkState(hash))?.newestPostId, '301',
+        reason: 'Overlapping foreground page may safely advance sync_chunk_state.newest_post_id');
+  });
+
+  test('Should show all synced posts across chunks without frontier holdback in sync-client mode', () async {
+    final now = DateTime.utc(2027, 1, 2, 12, 0);
+    final subA = UserSubscription(
+      id: 'a',
+      screenName: 'alice',
+      name: 'Alice',
+      profileImageUrlHttps: null,
+      verified: false,
+      createdAt: DateTime(2026, 1, 1),
+      inFeed: true,
+    );
+    final subB = UserSubscription(
+      id: 'b',
+      screenName: 'bob',
+      name: 'Bob',
+      profileImageUrlHttps: null,
+      verified: false,
+      createdAt: DateTime(2026, 1, 2),
+      inFeed: true,
+    );
+    final chunkA = SharedSearchFeedChunk([subA], includeReplies: true, includeRetweets: true);
+    final chunkB = SharedSearchFeedChunk([subB], includeReplies: true, includeRetweets: true);
+    final feedCache = FeedCache(Repository.writable);
+    await feedCache.storeFirstPage(
+      chunkA.hash,
+      TweetStatus(chains: [_chain('a-new', now.subtract(const Duration(minutes: 2)))], cursorBottom: 'stale-a', cursorTop: null),
+    );
+    await feedCache.storeFirstPage(
+      chunkB.hash,
+      TweetStatus(chains: [_chain('b-old', now.subtract(const Duration(hours: 2)))], cursorBottom: 'stale-b', cursorTop: null),
+    );
+
+    final model = ShownFeedModel(
+      cache: feedCache,
+      chunks: [chunkA, chunkB],
+      onAuthors: (_) {},
+      allowRemotePaging: () => false,
+    );
+    addTearDown(model.destroy);
+    await model.open();
+
+    expect(model.feed.shown.map((c) => c.id).toList(), ['a-new', 'b-old'],
+        reason: 'In sync-client mode, stale cursors must not hold back already-synced posts from other chunks');
+    expect(model.feed.held, isEmpty, reason: 'Client mode must not leave synced posts hidden in held');
   });
 }

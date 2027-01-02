@@ -74,4 +74,11 @@ void main() {
     expect(feedChunksOf(_group([list])).single.hash, isNot(saved),
         reason: 'They load different searches, so each one needs its own stored posts');
   });
+
+  test('Should produce identical chunk hashes regardless of input order when createdAt ties', () {
+    final ab = feedChunksOf(_group([account('alice'), account('bob')])).single.hash;
+    final ba = feedChunksOf(_group([account('bob'), account('alice')])).single.hash;
+
+    expect(ab, ba, reason: 'Cross-device chunk hashes must not drift when two subscriptions share createdAt');
+  });
 }

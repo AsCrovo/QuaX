@@ -47,6 +47,7 @@ class SyncControllerState {
   final String? lastSyncError;
   final bool lastSyncTruncated;
   final int lastSyncGaps;
+  final int lastSyncUnmatchedChunks;
   final String? serverAlertCode;
   final String? serverAlertMessage;
   final SyncClientStatus? lastServerStatus;
@@ -76,6 +77,7 @@ class SyncControllerState {
     this.lastSyncError,
     this.lastSyncTruncated = false,
     this.lastSyncGaps = 0,
+    this.lastSyncUnmatchedChunks = 0,
     this.serverAlertCode,
     this.serverAlertMessage,
     this.lastServerStatus,
@@ -108,6 +110,7 @@ class SyncControllerState {
     bool clearLastSyncError = false,
     bool? lastSyncTruncated,
     int? lastSyncGaps,
+    int? lastSyncUnmatchedChunks,
     String? serverAlertCode,
     String? serverAlertMessage,
     bool clearServerAlert = false,
@@ -137,6 +140,7 @@ class SyncControllerState {
     lastSyncError: clearLastSyncError ? null : (lastSyncError ?? this.lastSyncError),
     lastSyncTruncated: lastSyncTruncated ?? this.lastSyncTruncated,
     lastSyncGaps: lastSyncGaps ?? this.lastSyncGaps,
+    lastSyncUnmatchedChunks: lastSyncUnmatchedChunks ?? this.lastSyncUnmatchedChunks,
     serverAlertCode: clearServerAlert ? null : (serverAlertCode ?? this.serverAlertCode),
     serverAlertMessage: clearServerAlert ? null : (serverAlertMessage ?? this.serverAlertMessage),
     lastServerStatus: lastServerStatus ?? this.lastServerStatus,
@@ -154,6 +158,7 @@ class SyncController extends Store<SyncControllerState> {
   final SyncConfigBackend configBackend;
   final SyncForegroundServiceBridge foregroundService;
   final Future<void> Function()? onConfigPulled;
+  final Future<Set<String>> Function()? _loadLiveChunkHashes;
   final bool Function() _hasLocalAccount;
   final String appVersion;
   final Duration autoSyncThrottle;
@@ -183,8 +188,9 @@ class SyncController extends Store<SyncControllerState> {
     required this.configBackend,
     this.foregroundService = const SyncForegroundServiceBridge(),
     this.onConfigPulled,
+    Future<Set<String>> Function()? loadLiveChunkHashes,
     bool Function()? hasLocalAccount,
-    this.appVersion = '5.3.1',
+    this.appVersion = '5.3.2',
     this.autoSyncThrottle = defaultAutoSyncThrottle,
     DateTime Function()? now,
     SyncClient Function(SyncSettingsData settings)? clientFactory,
@@ -195,7 +201,8 @@ class SyncController extends Store<SyncControllerState> {
       void Function(SyncTunnelState state, String? error) onStateChanged,
     )?
     tunnelFactory,
-  }) : _hasLocalAccount = hasLocalAccount ?? (() => knownAccounts.isNotEmpty),
+  }) : _loadLiveChunkHashes = loadLiveChunkHashes,
+       _hasLocalAccount = hasLocalAccount ?? (() => knownAccounts.isNotEmpty),
        _now = now ?? DateTime.now,
        _clientFactory = clientFactory ?? _defaultClientFactory,
        _tunnelFactory = tunnelFactory ?? _defaultTunnelFactory,
@@ -451,6 +458,7 @@ class SyncController extends Store<SyncControllerState> {
       } catch (error, stackTrace) {
         _log.warning('Failed to start SyncForegroundService', error, stackTrace);
       }
+      unawaited(archiveCachedFirstPages());
       unawaited(collector.start());
 
       final activeTunnel = _tunnel;
@@ -536,6 +544,98 @@ class SyncController extends Store<SyncControllerState> {
     _tunnel?.triggerReconnectNow(force: force);
   }
 
+  /// Archives a first page fetched by the server device's foreground/manual refresh into `sync_post_archive`
+  /// so the primary reader immediately sees posts the collector UI already displays.
+  /// Advances `sync_chunk_state.newest_post_id` only when there is no prior watermark or when the page overlaps it,
+  /// ensuring gaps remain visible for collector backfill.
+  Future<int> archiveFetchedFirstPage(String chunkHash, TweetStatus page) async {
+    if (_destroyed || !isServerMode || page.chains.isEmpty) return 0;
+    try {
+      final now = _now();
+      final inserted = await archive.appendChains(chunkHash, page.chains, collectedAt: now);
+      final previous = await archive.getChunkState(chunkHash);
+      final prevWatermark = previous?.newestPostId;
+      if (prevWatermark == null || syncPageContainsPost(page.chains, prevWatermark)) {
+        await archive.updateChunkState(
+          chunkHash: chunkHash,
+          lastPolledAt: now,
+          lastAttemptedAt: now,
+          newestPostId: newestPage1WatermarkOf(page.chains),
+          clearError: true,
+          hasGap: false,
+        );
+      }
+      if (inserted > 0 && !_destroyed) {
+        unawaited(refreshServerDiagnostics());
+      }
+      return inserted;
+    } catch (error, stackTrace) {
+      _log.warning('Failed archiving foreground page for chunk $chunkHash', error, stackTrace);
+      return 0;
+    }
+  }
+
+  /// Seeds newer page-0 chains from the server device's local `feed_group_chunk` cache into `sync_post_archive`
+  /// with zero X API calls so posts already visible on the collector UI become immediately syncable.
+  Future<int> archiveCachedFirstPages() async {
+    if (_destroyed || !isServerMode) return 0;
+    try {
+      final liveHashes = await _resolveLiveChunkHashes();
+      if (liveHashes.isEmpty) return 0;
+      final cached = await feedCache.cachedPagesByChunk(liveHashes);
+      final times = await feedCache.refreshTimes();
+      var totalInserted = 0;
+      for (final hash in liveHashes) {
+        final pages = cached[hash];
+        if (pages == null || pages.isEmpty || pages.first.chains.isEmpty) continue;
+        final page0 = pages.first.chains;
+        final latestArchivedMs = await archive.latestCreatedAtForChunk(hash);
+        final toArchive = latestArchivedMs == null
+            ? page0
+            : page0.where((chain) {
+                final ts = newestCreatedAtOf(chain)?.toUtc().millisecondsSinceEpoch;
+                return ts == null || ts >= latestArchivedMs;
+              }).toList();
+        final cachedRefreshedAt = times[hash]?.refreshedAt;
+        final collectedAt = cachedRefreshedAt ?? _now();
+        if (toArchive.isNotEmpty) {
+          totalInserted += await archive.appendChains(hash, toArchive, collectedAt: collectedAt);
+        }
+        final previous = await archive.getChunkState(hash);
+        if (previous == null) {
+          await archive.updateChunkState(
+            chunkHash: hash,
+            lastPolledAt: collectedAt,
+            lastAttemptedAt: collectedAt,
+            newestPostId: newestPage1WatermarkOf(page0),
+            clearError: true,
+            hasGap: false,
+          );
+        } else if (previous.newestPostId == null ||
+            syncPageContainsPost(page0, previous.newestPostId!)) {
+          final prevPolled = previous.lastPolledAt;
+          if (cachedRefreshedAt != null && (prevPolled == null || cachedRefreshedAt.isAfter(prevPolled))) {
+            await archive.updateChunkState(
+              chunkHash: hash,
+              lastPolledAt: cachedRefreshedAt,
+              lastAttemptedAt: cachedRefreshedAt,
+              newestPostId: newestPage1WatermarkOf(page0),
+              clearError: true,
+              hasGap: false,
+            );
+          }
+        }
+      }
+      if (totalInserted > 0 && !_destroyed) {
+        unawaited(refreshServerDiagnostics());
+      }
+      return totalInserted;
+    } catch (error, stackTrace) {
+      _log.warning('Failed seeding archive from local feed cache', error, stackTrace);
+      return 0;
+    }
+  }
+
   /// Runs a single serial collector pass immediately under a temporary WakeLock.
   Future<void> collectNow() async {
     if (isServerMode && state.serverRunning) {
@@ -545,6 +645,7 @@ class SyncController extends Store<SyncControllerState> {
     if (collector == null) return;
     await foregroundService.acquireWakeLock();
     try {
+      await archiveCachedFirstPages();
       await collector.runSingleRound();
     } finally {
       await foregroundService.releaseWakeLock();
@@ -558,7 +659,8 @@ class SyncController extends Store<SyncControllerState> {
     if (collector != null) {
       collector.resetCircuitBreaker();
       if (!collector.isRunning && state.serverRunning) {
-        unawaited(collector.start());
+        unawaited(archiveCachedFirstPages());
+      unawaited(collector.start());
       }
       _onCollectorStatus(collector.status);
     } else if (state.role == SyncRole.server) {
@@ -658,6 +760,7 @@ class SyncController extends Store<SyncControllerState> {
           lastSyncRoute: result.route,
           lastSyncTruncated: result.truncated,
           lastSyncGaps: result.gaps.length,
+          lastSyncUnmatchedChunks: result.unmatchedChunkHashes.length,
           clearLastSyncError: true,
         ),
       );
@@ -690,20 +793,40 @@ class SyncController extends Store<SyncControllerState> {
   }
 
   /// Pulls non-sensitive subscriptions/groups/muted-repost config from the collector server.
+  /// Resets `lastSyncedSeq` to `0` when chunk hashes change or are added so previously skipped posts catch up.
   Future<void> pullConfig() async {
     final client = _requireClient();
     update(state.copyWith(configBusy: true, clearLastSyncError: true));
     try {
+      final beforeHashes = await _resolveLiveChunkHashes();
       final payload = await client.getConfig();
       await configBackend.writeConfig(payload);
       await onConfigPulled?.call();
       await feedCache.purgeOrphans();
+      final afterHashes = await _resolveLiveChunkHashes();
+      if (afterHashes.isNotEmpty && afterHashes.difference(beforeHashes).isNotEmpty) {
+        await prefs.set<int>(optionSyncClientLastSeq, 0);
+        if (!_destroyed) {
+          update(
+            state.copyWith(
+              settings: SyncSettingsData.fromPrefs(prefs),
+              lastSyncUnmatchedChunks: 0,
+            ),
+          );
+        }
+      }
     } catch (error) {
       if (!_destroyed) update(state.copyWith(lastSyncError: error.toString()));
       rethrow;
     } finally {
       if (!_destroyed) update(state.copyWith(configBusy: false));
     }
+  }
+
+  Future<Set<String>> _resolveLiveChunkHashes() async {
+    final loader = _loadLiveChunkHashes;
+    if (loader != null) return loader();
+    return feedCache.liveHashes ?? const <String>{};
   }
 
   /// Pushes non-sensitive subscriptions/groups/muted-repost config to the collector server.

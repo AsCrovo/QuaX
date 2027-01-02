@@ -1699,6 +1699,14 @@
   "@sync_unit_seconds": {},
   "sync_up_to_date": "Already up to date",
   "@sync_up_to_date": {},
+  "sync_warning_chunk_mismatch": "Subscriptions differ from collector ({count} unmatched feed part(s)). Tap Pull config to sync.",
+  "@sync_warning_chunk_mismatch": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "sync_warning_gaps": "Collector reported {count} chunk gap(s) during backfill.",
   "@sync_warning_gaps": {
     "placeholders": {

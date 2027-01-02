@@ -274,5 +274,24 @@ void main() {
         reason: 'Only the unseen reply t2 is prepended while t1 stays where it was',
       );
     });
+
+    test('Should disable frontier holdback when holdBackOlderThanFrontier is false and release held posts', () {
+      final initialCache = {
+        'a': [
+          CachedPage([postWithId('a1', 1), postWithId('a3', 3)], 'a-next'),
+        ],
+        'b': [
+          CachedPage([postWithId('b2', 2), postWithId('b10', 10)], 'b-next'),
+        ],
+      };
+      final heldFeed = const ShownFeed(hashes: {'a', 'b'}).rebuild(initialCache);
+      expect(_ids(heldFeed.held), ['b10'], reason: 'b10 is initially held by chunk a frontier');
+
+      final released = heldFeed.rebuildPreservingPosition(initialCache, holdBackOlderThanFrontier: false);
+      expect(released.fellBackToLatest, isFalse);
+      expect(_ids(released.feed.shown), ['a1', 'b2', 'a3', 'b10'],
+          reason: 'Previously held posts must move into shown once holdback is disabled');
+      expect(released.feed.held, isEmpty, reason: 'No posts should remain held when holdback is disabled');
+    });
   });
 }

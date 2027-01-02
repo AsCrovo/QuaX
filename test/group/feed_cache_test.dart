@@ -36,4 +36,36 @@ void main() {
           reason: 'A tweet a previous page already listed should not come again at the bottom of the feed');
     });
   });
+
+  group('sortChainsNewestFirst()', () {
+    test('Should sort threads by newest tweet timestamp and keep dated chains before undated chains', () {
+      final base = DateTime.utc(2027, 1, 2, 12, 0);
+      final updatedThread = TweetChain(
+        id: 'thread',
+        tweets: [
+          TweetWithCard()
+            ..idStr = 'old-root'
+            ..createdAt = base.subtract(const Duration(hours: 5)),
+          TweetWithCard()
+            ..idStr = 'new-reply'
+            ..createdAt = base.subtract(const Duration(minutes: 2)),
+        ],
+        isPinned: false,
+      );
+      final middlePost = TweetChain(
+        id: 'middle',
+        tweets: [
+          TweetWithCard()
+            ..idStr = 'mid'
+            ..createdAt = base.subtract(const Duration(hours: 1)),
+        ],
+        isPinned: false,
+      );
+      final undated = TweetChain(id: 'undated', tweets: [TweetWithCard()], isPinned: false);
+
+      final sorted = sortChainsNewestFirst([undated, middlePost, updatedThread]);
+      expect(sorted.map((c) => c.id).toList(), ['thread', 'middle', 'undated'],
+          reason: 'Threads with a newer reply must sort by their newest tweet and precede undated chains');
+    });
+  });
 }

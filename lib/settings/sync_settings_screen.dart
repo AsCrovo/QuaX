@@ -681,6 +681,8 @@ class _SyncSettingsScreenState extends State<SyncSettingsScreen> {
           ),
         if (state.lastSyncTruncated)
           _WarningBannerCard(message: l10n.sync_warning_truncated),
+        if (state.lastSyncUnmatchedChunks > 0)
+          _WarningBannerCard(message: l10n.sync_warning_chunk_mismatch(state.lastSyncUnmatchedChunks)),
         if (state.lastSyncGaps > 0)
           _WarningBannerCard(message: l10n.sync_warning_gaps(state.lastSyncGaps)),
         if (state.lastSyncError != null)
@@ -727,11 +729,15 @@ class _SyncSettingsScreenState extends State<SyncSettingsScreen> {
                                 await _saveClient(sync);
                                 final result = await sync.syncNow();
                                 if (result != null) {
-                                  _snack(
-                                    result.addedPosts > 0
-                                        ? l10n.sync_result_added(result.addedPosts)
-                                        : l10n.sync_up_to_date,
-                                  );
+                                  if (result.unmatchedChunkHashes.isNotEmpty && result.addedPosts == 0) {
+                                    _snack(l10n.sync_warning_chunk_mismatch(result.unmatchedChunkHashes.length));
+                                  } else {
+                                    _snack(
+                                      result.addedPosts > 0
+                                          ? l10n.sync_result_added(result.addedPosts)
+                                          : l10n.sync_up_to_date,
+                                    );
+                                  }
                                 }
                               },
                         icon: state.syncing

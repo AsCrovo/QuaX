@@ -1,6 +1,7 @@
 import 'package:crypto/crypto.dart';
 import 'package:quax/database/entities.dart';
 import 'package:quax/group/search_query.dart';
+import 'package:quax/subscriptions/subscription_kind.dart';
 import 'package:quax/utils/iterables.dart';
 
 /// A part of a feed. One request to X loads it, and it has its own cache.
@@ -60,7 +61,13 @@ String _sha1(String text) => sha1.convert(text.codeUnits).toString();
 
 /// Splits a feed into chunks. The oldest subscriptions come first, so a new one only changes the last chunk.
 List<FeedChunk> feedChunksOf(SubscriptionGroupGet group) {
-  final subscriptions = group.feedSubscriptions.sorted((a, b) => a.createdAt.compareTo(b.createdAt)).toList();
+  final subscriptions = group.feedSubscriptions.sorted((a, b) {
+    final byTime = a.createdAt.compareTo(b.createdAt);
+    if (byTime != 0) return byTime;
+    final byKind = SubscriptionKind.of(a).index.compareTo(SubscriptionKind.of(b).index);
+    if (byKind != 0) return byKind;
+    return a.id.compareTo(b.id);
+  }).toList();
   final searchable = subscriptions.whereType<SearchableSubscription>().toList();
   final packed = packFeedChunks(
     searchable,

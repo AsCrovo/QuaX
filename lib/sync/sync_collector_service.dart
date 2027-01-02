@@ -294,10 +294,10 @@ class SyncCollectorService {
         if (page.chains.isNotEmpty) {
           inserted += await archive.appendChains(chunk.hash, page.chains, collectedAt: _now());
           if (pagesFetched == 1) {
-            newestSeenOnPage1 = newestPostIdOf(page.chains.first);
+            newestSeenOnPage1 = newestPage1WatermarkOf(page.chains);
           }
           if (!overlapped && previousWatermark != null) {
-            overlapped = _pageContainsPost(page.chains, previousWatermark);
+            overlapped = syncPageContainsPost(page.chains, previousWatermark);
           }
         } else if (pagesFetched == 1) {
           overlapped = true;
@@ -450,12 +450,6 @@ class SyncCollectorService {
     return ta.compareTo(tb);
   }).toList();
 
-  bool _pageContainsPost(List<TweetChain> chains, String targetPostId) => chains.any(
-    (chain) =>
-        chain.id == targetPostId ||
-        chain.tweets.any((tweet) => tweet.idStr == targetPostId),
-  );
-
   Duration _nextRoundWait(DateTime now) {
     if (_config.isQuietHour(now)) {
       return _config.quietMode == SyncQuietMode.pause
@@ -515,3 +509,38 @@ class SyncCollectorService {
 bool _isHttp429(Object error) => error is HttpException && error.statusCode == 429;
 
 bool _isHttp401(Object error) => error is HttpException && error.statusCode == 401;
+
+/// Checks whether [chains] contains [targetPostId] either as a chain ID or any tweet ID inside a chain.
+bool syncPageContainsPost(List<TweetChain> chains, String targetPostId) => chains.any(
+  (chain) =>
+      chain.id == targetPostId ||
+      chain.tweets.any((tweet) => tweet.idStr == targetPostId),
+);
+
+/// Picks the newest post ID from page 1, skipping pinned chains so an old pinned post
+/// never masks fresh tweets as the collector watermark.
+String newestPage1WatermarkOf(List<TweetChain> chains) {
+  final candidates = chains.where((chain) => !chain.isPinned).toList();
+  final pool = candidates.isNotEmpty ? candidates : chains;
+  var bestTime = newestCreatedAtOf(pool.first);
+  var bestId = newestPostIdOf(pool.first);
+  for (final chain in pool.skip(1)) {
+    final time = newestCreatedAtOf(chain);
+    final id = newestPostIdOf(chain);
+    if (time != null && (bestTime == null || time.isAfter(bestTime))) {
+      bestTime = time;
+      bestId = id;
+    } else if (time == bestTime && _compareWatermarkId(id, bestId) > 0) {
+      bestTime = time;
+      bestId = id;
+    }
+  }
+  return bestId;
+}
+
+int _compareWatermarkId(String a, String b) {
+  final ai = BigInt.tryParse(a);
+  final bi = BigInt.tryParse(b);
+  if (ai != null && bi != null) return ai.compareTo(bi);
+  return a.compareTo(b);
+}

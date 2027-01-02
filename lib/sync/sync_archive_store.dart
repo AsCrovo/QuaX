@@ -107,6 +107,7 @@ class SyncArchivePage {
   final bool truncated;
   final bool hasMore;
   final List<SyncChunkState> gaps;
+  final List<SyncChunkState> chunkStates;
 
   const SyncArchivePage({
     required this.items,
@@ -116,6 +117,7 @@ class SyncArchivePage {
     required this.truncated,
     required this.hasMore,
     required this.gaps,
+    this.chunkStates = const [],
   });
 
   Map<String, dynamic> toJson() => {
@@ -126,6 +128,7 @@ class SyncArchivePage {
     'truncated': truncated,
     'has_more': hasMore,
     'gaps': gaps.map((gap) => gap.toJson()).toList(),
+    'chunk_states': chunkStates.map((state) => state.toJson()).toList(),
   };
 }
 
@@ -261,7 +264,8 @@ class SyncArchiveStore {
     final bounds = await _seqBounds(database);
     final minSeq = bounds.minSeq;
     final latestSeq = bounds.latestSeq;
-    final truncated = safeSince > 0 && minSeq > 0 && safeSince < minSeq - 1;
+    final resetDetected = safeSince > 0 && latestSeq > 0 && safeSince > latestSeq;
+    final truncated = (safeSince > 0 && minSeq > 0 && safeSince < minSeq - 1) || resetDetected;
 
     final hashes = chunkHashes?.where((h) => h.isNotEmpty).toList() ?? const <String>[];
     final whereParts = <String>['seq > ?'];
@@ -284,16 +288,17 @@ class SyncArchiveStore {
     final items = pageRows.map(SyncArchiveEntry.fromMap).toList();
     final nextSeq = items.isNotEmpty ? items.last.seq : max(safeSince, latestSeq);
 
-    final gapWhere = hashes.isNotEmpty
-        ? 'has_gap = 1 AND chunk_hash IN (${List.filled(hashes.length, '?').join(', ')})'
-        : 'has_gap = 1';
-    final gapRows = await database.query(
+    final stateWhere = hashes.isNotEmpty
+        ? 'chunk_hash IN (${List.filled(hashes.length, '?').join(', ')})'
+        : null;
+    final stateRows = await database.query(
       tableSyncChunkState,
-      where: gapWhere,
+      where: stateWhere,
       whereArgs: hashes.isNotEmpty ? hashes : null,
       orderBy: 'chunk_hash ASC',
     );
-    final gaps = gapRows.map(SyncChunkState.fromMap).toList();
+    final chunkStates = stateRows.map(SyncChunkState.fromMap).toList();
+    final gaps = chunkStates.where((state) => state.hasGap).toList();
 
     return SyncArchivePage(
       items: items,
@@ -303,6 +308,7 @@ class SyncArchiveStore {
       truncated: truncated,
       hasMore: hasMore,
       gaps: gaps,
+      chunkStates: chunkStates,
     );
   }
 
@@ -319,6 +325,15 @@ class SyncArchiveStore {
   Future<List<SyncChunkState>> getAllChunkStates() async {
     final rows = await (await _database()).query(tableSyncChunkState, orderBy: 'chunk_hash ASC');
     return rows.map(SyncChunkState.fromMap).toList();
+  }
+
+  /// Returns the newest archived post timestamp (epoch ms) for [chunkHash], or null when empty.
+  Future<int?> latestCreatedAtForChunk(String chunkHash) async {
+    final rows = await (await _database()).rawQuery(
+      'SELECT MAX(newest_created_at) AS max_ts FROM $tableSyncPostArchive WHERE chunk_hash = ?',
+      [chunkHash],
+    );
+    return (rows.firstOrNull?['max_ts'] as num?)?.toInt();
   }
 
   /// Updates watermark and health state for [chunkHash]. Uses update-then-insert for older SQLite compatibility.

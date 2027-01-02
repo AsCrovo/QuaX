@@ -46,6 +46,9 @@ class BackgroundRefreshModel extends Store<BackgroundRefreshState> {
   /// When returning false (e.g. primary reader in sync-client mode), direct X feed polling is completely disabled.
   final bool Function()? isDirectRefreshAllowed;
 
+  /// Optional hook invoked whenever a first page is fetched and stored (used by server mode to archive immediately).
+  final void Function(FeedChunk chunk, TweetStatus page)? onFirstPage;
+
   /// The searches on their way, by chunk, telling how X answered.
   final Map<String, Future<_SearchOutcome>> _searches = {};
 
@@ -89,6 +92,7 @@ class BackgroundRefreshModel extends Store<BackgroundRefreshState> {
     required this.onAuthors,
     required this.random,
     this.isDirectRefreshAllowed,
+    this.onFirstPage,
   }) : super(const BackgroundRefreshState());
 
   bool get _directAllowed => isDirectRefreshAllowed?.call() ?? true;
@@ -480,6 +484,7 @@ class BackgroundRefreshModel extends Store<BackgroundRefreshState> {
     onAuthors(authorsOf(page.chains));
     await cache.storeFirstPage(chunk.hash, page);
     await cache.recordRefreshed(chunk.hash, now, hasUnrelatedPosts: containsUnrelatedTweets(chunk, page));
+    onFirstPage?.call(chunk, page);
   }
 
   /// Notes that X did not answer [chunk], which then goes behind the others, unless it only asked to wait.

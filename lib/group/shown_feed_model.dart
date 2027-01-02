@@ -134,12 +134,16 @@ class ShownFeedModel extends Store<ShownFeedView> {
       // Only the latest rebuild shows, the one started after the others
       if (_destroyed || ticket != _rebuilds) return (fellBackToLatest: false);
       final ShownFeed nextFeed;
+      final holdBackOlderThanFrontier = allowRemotePaging?.call() ?? true;
       if (preservePosition) {
-        final result = feed.rebuildPreservingPosition(cached);
+        final result = feed.rebuildPreservingPosition(
+          cached,
+          holdBackOlderThanFrontier: holdBackOlderThanFrontier,
+        );
         nextFeed = result.feed;
         fellBackToLatest = result.fellBackToLatest;
       } else {
-        nextFeed = feed.rebuild(cached);
+        nextFeed = feed.rebuild(cached, holdBackOlderThanFrontier: holdBackOlderThanFrontier);
       }
       // A new list drops the error at the bottom of the old one
       update(

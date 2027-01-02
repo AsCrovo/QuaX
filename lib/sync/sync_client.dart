@@ -152,6 +152,7 @@ class SyncClientPage {
   final bool truncated;
   final bool hasMore;
   final List<SyncChunkState> gaps;
+  final List<SyncChunkState> chunkStates;
   final SyncRouteInfo route;
 
   const SyncClientPage({
@@ -162,6 +163,7 @@ class SyncClientPage {
     required this.truncated,
     required this.hasMore,
     required this.gaps,
+    this.chunkStates = const [],
     required this.route,
   });
 
@@ -185,6 +187,15 @@ class SyncClientPage {
         }
       }
     }
+    final rawStates = json['chunk_states'];
+    final chunkStates = <SyncChunkState>[];
+    if (rawStates is List) {
+      for (final raw in rawStates) {
+        if (raw is Map) {
+          chunkStates.add(SyncChunkState.fromMap(Map<String, Object?>.from(raw)));
+        }
+      }
+    }
     return SyncClientPage(
       items: items,
       nextSeq: (json['next_seq'] as num?)?.toInt() ?? 0,
@@ -193,6 +204,7 @@ class SyncClientPage {
       truncated: json['truncated'] == true,
       hasMore: json['has_more'] == true,
       gaps: gaps,
+      chunkStates: chunkStates,
       route: route,
     );
   }
@@ -208,6 +220,7 @@ class SyncRunResult {
   final int minAvailableSeq;
   final bool truncated;
   final List<SyncChunkState> gaps;
+  final Set<String> unmatchedChunkHashes;
   final SyncRouteInfo route;
 
   const SyncRunResult({
@@ -219,6 +232,7 @@ class SyncRunResult {
     required this.minAvailableSeq,
     required this.truncated,
     required this.gaps,
+    this.unmatchedChunkHashes = const {},
     required this.route,
   });
 }
@@ -346,11 +360,17 @@ class SyncClient {
     var cursor = sinceSeq < 0 ? 0 : sinceSeq;
     var pagesFetched = 0;
     var fetchedItems = 0;
+    var matchedItems = 0;
+    var unmatchedItems = 0;
     var addedPosts = 0;
     var truncated = false;
+    var didResetCursor = false;
     var latestSeq = cursor;
     var minAvailableSeq = 0;
     final gapsByHash = <String, SyncChunkState>{};
+    final statesByHash = <String, SyncChunkState>{};
+    final unmatchedChunkHashes = <String>{};
+    final liveHashes = feedCache.liveHashes;
     late SyncRouteInfo lastRoute;
 
     while (true) {
@@ -368,6 +388,26 @@ class SyncClient {
       for (final gap in page.gaps) {
         gapsByHash[gap.chunkHash] = gap;
       }
+      for (final chunkState in page.chunkStates) {
+        final existing = statesByHash[chunkState.chunkHash];
+        final nextTime = chunkState.lastPolledAt;
+        final prevTime = existing?.lastPolledAt;
+        if (existing == null || (nextTime != null && (prevTime == null || nextTime.isAfter(prevTime)))) {
+          statesByHash[chunkState.chunkHash] = chunkState;
+        }
+      }
+
+      // Self-heal when the collector archive was reset/rebuilt and its highest seq is behind our cursor.
+      if (!didResetCursor &&
+          pagesFetched == 1 &&
+          sinceSeq > 0 &&
+          page.latestSeq > 0 &&
+          sinceSeq > page.latestSeq) {
+        didResetCursor = true;
+        truncated = true;
+        cursor = 0;
+        continue;
+      }
 
       if (page.items.isNotEmpty) {
         fetchedItems += page.items.length;
@@ -376,6 +416,12 @@ class SyncClient {
           grouped.putIfAbsent(entry.chunkHash, () => <TweetChain>[]).add(entry.chain);
         }
         for (final group in grouped.entries) {
+          if (liveHashes != null && !liveHashes.contains(group.key)) {
+            unmatchedChunkHashes.add(group.key);
+            unmatchedItems += group.value.length;
+            continue;
+          }
+          matchedItems += group.value.length;
           addedPosts += await feedCache.mergeSyncedChains(group.key, group.value);
         }
       }
@@ -388,7 +434,19 @@ class SyncClient {
       cursor = nextCursor;
     }
 
-    final finalSeq = cursor > sinceSeq ? cursor : (latestSeq > sinceSeq ? latestSeq : sinceSeq);
+    // Keep local feed_group_chunk_refresh timestamps up to date even when polled chunks had 0 new posts.
+    for (final chunkState in statesByHash.values) {
+      final polledAt = chunkState.lastPolledAt;
+      if (polledAt == null) continue;
+      if (liveHashes != null && !liveHashes.contains(chunkState.chunkHash)) continue;
+      await feedCache.recordSyncedRefreshed(chunkState.chunkHash, polledAt);
+    }
+
+    final allUnmatched = matchedItems == 0 && unmatchedItems > 0;
+    final effectiveBase = didResetCursor ? 0 : sinceSeq;
+    final finalSeq = allUnmatched
+        ? sinceSeq
+        : (cursor > effectiveBase ? cursor : (latestSeq > effectiveBase ? latestSeq : effectiveBase));
     if (finalSeq != sinceSeq) {
       await persistLastSeq(finalSeq);
     }
@@ -402,6 +460,7 @@ class SyncClient {
       minAvailableSeq: minAvailableSeq,
       truncated: truncated,
       gaps: gapsByHash.values.toList(),
+      unmatchedChunkHashes: Set.unmodifiable(unmatchedChunkHashes),
       route: lastRoute,
     );
   }

@@ -19,14 +19,23 @@ List<TweetChain> chainsFromStoredChunks(List<Map<String, Object?>> storedChunks)
       .toList();
 }
 
+DateTime? _chainNewestTime(TweetChain chain) {
+  DateTime? best;
+  for (final tweet in chain.tweets) {
+    final time = tweet.createdAt;
+    if (time != null && (best == null || time.isAfter(best))) best = time;
+  }
+  return best;
+}
+
 List<TweetChain> sortChainsNewestFirst(List<TweetChain> chains) {
   return chains.sorted((a, b) {
-    var aCreatedAt = a.tweets[0].createdAt;
-    var bCreatedAt = b.tweets[0].createdAt;
+    final aCreatedAt = _chainNewestTime(a);
+    final bCreatedAt = _chainNewestTime(b);
 
-    if (aCreatedAt == null || bCreatedAt == null) {
-      return 0;
-    }
+    if (aCreatedAt == null && bCreatedAt == null) return 0;
+    if (aCreatedAt == null) return 1;
+    if (bCreatedAt == null) return -1;
 
     return bCreatedAt.compareTo(aCreatedAt);
   }).toList();
@@ -240,6 +249,9 @@ class FeedCache {
 
   FeedCache(this._database);
 
+  /// The live chunk hashes known once [purgeOrphans] has run, or null beforehand.
+  Set<String>? get liveHashes => _liveHashes == null ? null : Set.unmodifiable(_liveHashes!);
+
   /// Tells the hash of each chunk whose cache got new posts.
   Stream<String> get stored => _stored.stream;
 
@@ -325,6 +337,43 @@ class FeedCache {
   /// Notes that the chunk [hash] was asked for at [at], and X did not answer it.
   Future<void> recordFailedAttempt(String hash, DateTime at) =>
       _recordTimes(hash, {'attempted_at': at.millisecondsSinceEpoch});
+
+  /// Updates `feed_group_chunk_refresh` monotonically from collector sync metadata without overwriting
+  /// a newer local timestamp or clearing `has_unrelated_posts`. Safe when the chunk returned 0 new posts.
+  Future<void> recordSyncedRefreshed(String hash, DateTime at) async {
+    final database = await _database();
+    final atMs = at.toUtc().millisecondsSinceEpoch;
+    await database.transaction((transaction) async {
+      if (!_isLive(hash)) return;
+      final existing = await transaction.query(
+        tableFeedGroupChunkRefresh,
+        columns: const ['refreshed_at', 'attempted_at'],
+        where: 'hash = ?',
+        whereArgs: [hash],
+        limit: 1,
+      );
+      if (existing.isEmpty) {
+        await transaction.insert(tableFeedGroupChunkRefresh, {
+          'hash': hash,
+          'refreshed_at': atMs,
+          'attempted_at': atMs,
+          'has_unrelated_posts': 0,
+        });
+        return;
+      }
+      final prevRefreshed = existing.single['refreshed_at'] as int?;
+      final prevAttempted = existing.single['attempted_at'] as int? ?? 0;
+      final nextRefreshed = prevRefreshed == null || atMs > prevRefreshed ? atMs : prevRefreshed;
+      final nextAttempted = atMs > prevAttempted ? atMs : prevAttempted;
+      if (nextRefreshed == prevRefreshed && nextAttempted == prevAttempted) return;
+      await transaction.update(
+        tableFeedGroupChunkRefresh,
+        {'refreshed_at': nextRefreshed, 'attempted_at': nextAttempted},
+        where: 'hash = ?',
+        whereArgs: [hash],
+      );
+    });
+  }
 
   Future<void> _recordTimes(String hash, Map<String, Object> values) async {
     final database = await _database();

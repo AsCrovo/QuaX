@@ -189,4 +189,35 @@ void main() {
     expect(collector.status.nextPollAt, DateTime(2027, 1, 1, 7),
         reason: 'Next poll should wait until quiet window ends');
   });
+
+  test('Should skip older pinned tweet when selecting page-1 newestPostId watermark', () async {
+    final now = DateTime(2027, 1, 2, 12, 0);
+    final archive = SyncArchiveStore(Repository.writable, now: () => now);
+    final chunk = _chunk('pin-test');
+    final pinned = TweetChain(
+      id: '10',
+      tweets: [
+        TweetWithCard()
+          ..idStr = '10'
+          ..createdAt = now.subtract(const Duration(days: 300)),
+      ],
+      isPinned: true,
+    );
+    final fresh = _chain('999', now.subtract(const Duration(minutes: 2)));
+
+    final collector = SyncCollectorService(
+      archive: archive,
+      loadChunks: () async => [chunk],
+      accounts: () async => [_account()],
+      regulator: RequestRegulator.unthrottled(),
+      sleep: (_) async {},
+      now: () => now,
+      fetchPage: (chunk, cursor, account) async =>
+          TweetStatus(chains: [pinned, fresh], cursorBottom: null, cursorTop: null),
+    );
+
+    await collector.runSingleRound();
+    expect((await archive.getChunkState(chunk.hash))?.newestPostId, '999',
+        reason: 'An old pinned tweet at index 0 must not become the collector watermark');
+  });
 }

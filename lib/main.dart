@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_portal/flutter_portal.dart';
 import 'package:pub_semver/pub_semver.dart';
 import 'package:quax/client/accounts.dart';
+import 'package:quax/client/client.dart' show TweetStatus;
 import 'package:quax/client/regulated_fetch.dart';
 
 import 'package:quax/constants.dart';
@@ -25,6 +26,7 @@ import 'package:quax/tweet/day_browse_screen.dart';
 import 'package:quax/tweet/video_controller_pool.dart';
 import 'package:quax/tweet/video_player_budget.dart';
 import 'package:quax/group/feed_cache.dart';
+import 'package:quax/group/feed_chunk.dart';
 import 'package:quax/group/feed_chunks_changed.dart';
 import 'package:quax/group/feed_source.dart';
 import 'package:quax/group/group_model.dart';
@@ -210,6 +212,7 @@ BackgroundRefreshModel _backgroundRefresh(
   ShownFeedId shownFeedId,
   SubscriptionsModel subscriptionsModel, {
   bool Function()? isDirectRefreshAllowed,
+  void Function(FeedChunk chunk, TweetStatus page)? onFirstPage,
 }) {
   return BackgroundRefreshModel(
     cache: feedCache,
@@ -221,6 +224,7 @@ BackgroundRefreshModel _backgroundRefresh(
     onAuthors: (authors) => unawaited(subscriptionsModel.refreshSubscriptions(authors)),
     random: Random(),
     isDirectRefreshAllowed: isDirectRefreshAllowed,
+    onFirstPage: onFirstPage,
   );
 }
 
@@ -338,6 +342,10 @@ Future<void> main() async {
         await feedCache.purgeOrphans();
         mutedRepostsStore.reload();
       },
+      loadLiveChunkHashes: () async {
+        final byFeed = await readFeedChunks(await Repository.readOnly());
+        return byFeed.values.expand((chunks) => chunks).map((chunk) => chunk.hash).toSet();
+      },
       appVersion: packageInfo.version,
     );
     final backgroundRefresh = _backgroundRefresh(
@@ -345,6 +353,11 @@ Future<void> main() async {
       shownFeedId,
       subscriptionsModel,
       isDirectRefreshAllowed: () => !syncController.isClientMode,
+      onFirstPage: (chunk, page) {
+        if (syncController.isServerMode) {
+          unawaited(syncController.archiveFetchedFirstPage(chunk.hash, page));
+        }
+      },
     );
     unawaited(syncController.initializeOnLaunch());
     // Starts the loop once the accounts are read, without making the launch wait for them

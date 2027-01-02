@@ -370,6 +370,8 @@ class _FeedTweetListState extends State<FeedTweetList> {
     if (!mounted) return;
     if (result.truncated) {
       _showSnackBar(l10n.sync_warning_truncated);
+    } else if (result.unmatchedChunkHashes.isNotEmpty && result.addedPosts == 0) {
+      _showSnackBar(l10n.sync_warning_chunk_mismatch(result.unmatchedChunkHashes.length));
     } else if (result.gaps.isNotEmpty) {
       _showSnackBar(l10n.sync_warning_gaps(result.gaps.length));
     } else if (result.addedPosts > 0) {
