@@ -13,10 +13,91 @@ import 'package:quax/sync/sync_config.dart';
 import 'package:quax/sync/sync_config_service.dart';
 import 'package:quax/sync/sync_controller.dart';
 
-import '../group/open_feed.dart';
 import '../ui/pump_app.dart';
 
-SyncController _makeServerController(SyncBackfillStore backfillStore) {
+/// In-memory [SyncController] stub so widget tests never block on real `sqflite_common_ffi` isolate I/O
+/// inside Flutter's fake-async test zone.
+class _FakeBackfillSyncController extends SyncController {
+  final List<SyncBackfillTask> _tasks;
+  int _seq = 1;
+
+  _FakeBackfillSyncController({
+    required PrefServiceCache prefs,
+    List<SyncBackfillTask> initialTasks = const [],
+  }) : _tasks = List.of(initialTasks),
+       super(
+         prefs: prefs,
+         feedCache: FeedCache(Repository.writable),
+         archive: SyncArchiveStore(Repository.writable),
+         configBackend: SqliteSyncConfigBackend(Repository.writable, prefs: prefs),
+         hasLocalAccount: () => false,
+       );
+
+  @override
+  Future<List<SyncBackfillTask>> listBackfillTasks() async => List.unmodifiable(_tasks);
+
+  @override
+  Future<SyncBackfillTask> createBackfillTask(SyncBackfillCreateRequest request) async {
+    final now = DateTime(2027, 1, 2, 12, 0);
+    final task = SyncBackfillTask(
+      id: 'fake-${_seq++}',
+      targetKind: request.targetKind,
+      targetId: request.targetId,
+      targetLabel: request.targetLabel.isEmpty ? request.targetKind.wireName : request.targetLabel,
+      startDay: request.startDay,
+      endDay: request.endDay,
+      scheduleMode: request.scheduleMode,
+      idleStartHour: request.idleStartHour,
+      idleEndHour: request.idleEndHour,
+      maxPagesPerDay: request.maxPagesPerDay,
+      status: BackfillTaskStatus.queued,
+      totalUnits: 1,
+      currentDay: request.startDay,
+      createdAt: now,
+      updatedAt: now,
+    );
+    _tasks.insert(0, task);
+    return task;
+  }
+
+  @override
+  Future<SyncBackfillTask> pauseBackfillTask(String id) async {
+    final idx = _tasks.indexWhere((t) => t.id == id);
+    return _tasks[idx] = _tasks[idx].copyWith(status: BackfillTaskStatus.paused);
+  }
+
+  @override
+  Future<SyncBackfillTask> resumeBackfillTask(String id) async {
+    final idx = _tasks.indexWhere((t) => t.id == id);
+    return _tasks[idx] = _tasks[idx].copyWith(status: BackfillTaskStatus.queued);
+  }
+
+  @override
+  Future<SyncBackfillTask> cancelBackfillTask(String id) async {
+    final idx = _tasks.indexWhere((t) => t.id == id);
+    return _tasks[idx] = _tasks[idx].copyWith(status: BackfillTaskStatus.cancelled);
+  }
+
+  @override
+  Future<void> deleteBackfillTask(String id) async {
+    _tasks.removeWhere((t) => t.id == id);
+  }
+
+  @override
+  Future<SyncBackfillResultsPage> loadBackfillResults(
+    String id, {
+    int limit = 200,
+    int offset = 0,
+  }) async => SyncBackfillResultsPage(
+    taskId: id,
+    total: 0,
+    limit: limit,
+    offset: offset,
+    items: const [],
+  );
+}
+
+_FakeBackfillSyncController _makeServerController({List<SyncBackfillTask> initialTasks = const []}) {
   final prefs = PrefServiceCache(
     defaults: {
       ...syncPrefDefaults,
@@ -24,19 +105,10 @@ SyncController _makeServerController(SyncBackfillStore backfillStore) {
       optionSyncServerPort: 8765,
     },
   );
-  return SyncController(
-    prefs: prefs,
-    feedCache: FeedCache(Repository.writable),
-    archive: SyncArchiveStore(Repository.writable),
-    backfillStore: backfillStore,
-    configBackend: SqliteSyncConfigBackend(Repository.writable, prefs: prefs),
-    hasLocalAccount: () => false,
-  );
+  return _FakeBackfillSyncController(prefs: prefs, initialTasks: initialTasks);
 }
 
 void main() {
-  useFreshDatabase();
-
   testWidgets('Should render empty state, task cards, actions, and create dialog on SyncBackfillScreen',
       (tester) async {
     tester.view
@@ -44,8 +116,7 @@ void main() {
       ..devicePixelRatio = 2.625;
     addTearDown(tester.view.reset);
 
-    final store = SyncBackfillStore(Repository.writable);
-    final controller = _makeServerController(store);
+    final controller = _makeServerController();
 
     await pumpInApp(
       tester,
@@ -69,7 +140,6 @@ void main() {
       ),
       prefs: syncPrefDefaults,
     );
-    await tester.pumpAndSettle();
 
     expect(find.text('No backfill tasks yet'), findsOneWidget);
 
@@ -83,6 +153,11 @@ void main() {
     expect(find.text('Queued'), findsOneWidget);
     expect(find.text('Pause'), findsOneWidget);
     expect(find.text('Cancel'), findsOneWidget);
+
+    await tester.tap(find.text('Pause'));
+    await tester.pumpAndSettle();
+    expect(find.text('Paused'), findsOneWidget);
+    expect(find.text('Resume'), findsOneWidget);
   });
 
   testWidgets('Should show View results button for user task and localized Chinese UI', (tester) async {
@@ -91,31 +166,42 @@ void main() {
       ..devicePixelRatio = 2.625;
     addTearDown(tester.view.reset);
 
-    final store = SyncBackfillStore(Repository.writable);
-    await store.createTask(
-      const SyncBackfillCreateRequest(
-        targetKind: BackfillTargetKind.user,
-        targetId: 'alice',
-        targetLabel: '@alice',
-        startDay: '2027-01-01',
-        endDay: '2027-01-03',
-        scheduleMode: BackfillScheduleMode.idleWindow,
-        idleStartHour: 23,
-        idleEndHour: 7,
-      ),
+    final now = DateTime(2027, 1, 2, 12, 0);
+    final controller = _makeServerController(
+      initialTasks: [
+        SyncBackfillTask(
+          id: 'u-task-1',
+          targetKind: BackfillTargetKind.user,
+          targetId: 'alice',
+          targetLabel: '@alice',
+          startDay: '2027-01-01',
+          endDay: '2027-01-03',
+          scheduleMode: BackfillScheduleMode.idleWindow,
+          idleStartHour: 23,
+          idleEndHour: 7,
+          status: BackfillTaskStatus.queued,
+          totalUnits: 3,
+          completedUnits: 1,
+          currentDay: '2027-01-02',
+          collectedCount: 12,
+          createdAt: now,
+          updatedAt: now,
+        ),
+      ],
     );
-    final controller = _makeServerController(store);
 
     await pumpInApp(
       tester,
       Provider<SyncController>.value(
         value: controller,
-        child: const SyncBackfillScreen(),
+        child: SyncBackfillScreen(
+          loadGroups: () async => const [],
+          loadLists: () async => const [],
+        ),
       ),
       prefs: syncPrefDefaults,
       locale: const Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hans'),
     );
-    await tester.pumpAndSettle();
 
     expect(find.text('按日期补抓任务'), findsOneWidget);
     expect(find.text('@alice'), findsOneWidget);
@@ -123,5 +209,7 @@ void main() {
     expect(find.text('时段 23:00–07:00'), findsOneWidget);
     expect(find.text('查看结果'), findsOneWidget);
     expect(find.text('排队中'), findsOneWidget);
+    expect(find.text('1/3 单元'), findsOneWidget);
+    expect(find.text('已抓 12 条'), findsOneWidget);
   });
 }

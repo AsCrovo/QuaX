@@ -8,6 +8,7 @@ import 'package:quax/database/entities.dart';
 import 'package:quax/database/repository.dart';
 import 'package:quax/group/feed_cache.dart';
 import 'package:quax/group/feed_chunk.dart';
+import 'package:quax/group/search_query.dart';
 import 'package:quax/sync/sync_api_router.dart';
 import 'package:quax/sync/sync_archive_store.dart';
 import 'package:quax/sync/sync_backfill_service.dart';
@@ -143,18 +144,23 @@ void main() {
 
     test('Should repack large chunks within maxQueryLengthForDaySearch (476 chars)', () {
       final subs = [
-        for (var i = 0; i < 30; i++)
+        for (var i = 0; i < 60; i++)
           UserSubscription(
             id: '$i',
-            screenName: 'very_long_username_account_$i',
+            screenName: 'user_${i.toString().padLeft(2, '0')}',
             name: 'User $i',
             profileImageUrlHttps: null,
             verified: false,
-            createdAt: DateTime(2026, 1, 1 + i),
+            createdAt: DateTime(2026, 1, 1 + (i % 28)),
             inFeed: true,
           ),
       ];
-      final chunk = SharedSearchFeedChunk(subs, includeReplies: true, includeRetweets: true);
+      final packedNormal = packFeedChunks(subs, includeReplies: true, includeRetweets: true);
+      final chunk = SharedSearchFeedChunk(packedNormal.first, includeReplies: true, includeRetweets: true);
+      expect(chunk.query.length, lessThanOrEqualTo(maxQueryLength), reason: 'Input chunk must be valid under 512 chars');
+      expect(chunk.query.length, greaterThan(maxQueryLengthForDaySearch),
+          reason: 'Input chunk must exceed 476 chars so day backfill has to repack it');
+
       final task = SyncBackfillTask(
         id: 't2',
         targetKind: BackfillTargetKind.group,
@@ -170,7 +176,7 @@ void main() {
       expect(maxQueryLengthForDaySearch, 476);
       for (final unit in units) {
         expect(unit.archiveChunkHash, chunk.hash, reason: 'Every split sub-query must write to the real chunk hash');
-        expect(unit.query.length, lessThanOrEqualTo(512), reason: 'Query plus date bounds must remain within X limit');
+        expect(unit.query.length, lessThanOrEqualTo(maxQueryLength), reason: 'Query plus date bounds must remain within X limit');
       }
     });
   });
