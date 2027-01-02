@@ -7,6 +7,7 @@ import 'package:quax/client/client.dart';
 import 'package:quax/database/repository.dart';
 import 'package:quax/group/group_model.dart';
 import 'package:quax/group/feed_chunk.dart';
+import 'package:quax/tweet/refresh_scroll_anchor.dart';
 import 'package:quax/utils/iterables.dart';
 import 'package:sqflite/sqflite.dart';
 
@@ -114,6 +115,92 @@ String _hashIn(List<String> hashes) => 'hash IN (${List.filled(hashes.length, '?
 Iterable<String> _postIdsOf(TweetChain chain) => chain.tweets.map((post) => post.idStr).nonNulls;
 
 const maxCachedChainsPerChunk = 100;
+const syncedChunkPageSize = 50;
+
+/// Merges a batch of synced [incoming] chains into [pages] WITHOUT applying [maxCachedChainsPerChunk] trimming,
+/// deduplicating by post/chain identity and splitting into pages of [pageSize] so large cross-day catches never
+/// drop older overlap anchors. Returns null when nothing new was added.
+List<CachedPage>? mergeSyncedPages(
+  List<CachedPage> pages,
+  List<TweetChain> incoming, {
+  String? cursorBottom,
+  int pageSize = syncedChunkPageSize,
+}) {
+  if (incoming.isEmpty) return null;
+  final effectivePageSize = max(1, pageSize);
+  final existingChains = pages.expand((page) => page.chains).toList();
+  final existingKeys = <String>{for (final chain in existingChains) ...chainIdentityKeys(chain)};
+  final existingTweetCounts = <String, int>{};
+  for (final chain in existingChains) {
+    final prev = existingTweetCounts[chain.id] ?? 0;
+    if (chain.tweets.length > prev) existingTweetCounts[chain.id] = chain.tweets.length;
+  }
+
+  final mergedById = <String, TweetChain>{};
+  final order = <String>[];
+  var added = 0;
+
+  void putChain(TweetChain chain) {
+    final current = mergedById[chain.id];
+    if (current == null) {
+      mergedById[chain.id] = chain;
+      order.add(chain.id);
+      return;
+    }
+    final seenPostIds = current.tweets.map((t) => t.idStr).whereType<String>().toSet();
+    final extra = chain.tweets.where((t) => t.idStr == null || !seenPostIds.contains(t.idStr)).toList();
+    if (extra.isNotEmpty) {
+      mergedById[chain.id] = TweetChain(
+        id: current.id,
+        tweets: [...current.tweets, ...extra],
+        isPinned: current.isPinned || chain.isPinned,
+      );
+    }
+  }
+
+  for (final chain in incoming) {
+    final keys = chainIdentityKeys(chain);
+    final isNew = !keys.every(existingKeys.contains);
+    if (isNew || chain.tweets.length > (existingTweetCounts[chain.id] ?? 0)) {
+      added++;
+      existingKeys.addAll(keys);
+    }
+    putChain(chain);
+  }
+
+  if (added == 0) return null;
+
+  for (final chain in existingChains) {
+    putChain(chain);
+  }
+
+  final sorted = sortChainsNewestFirst(order.map((id) => mergedById[id]!).toList());
+  final tailCursor = cursorBottom ?? pages.lastOrNull?.cursor;
+  final result = <CachedPage>[];
+  for (var i = 0; i < sorted.length; i += effectivePageSize) {
+    final end = min(i + effectivePageSize, sorted.length);
+    final isLast = end == sorted.length;
+    result.add(CachedPage(sorted.sublist(i, end), isLast ? tailCursor : null));
+  }
+  return result;
+}
+
+Future<({List<_Row>? rows, int added})> _mergeSyncedIntoRows(
+  String hash,
+  List<_Row> rows,
+  List<TweetChain> incoming,
+  String? cursorBottom,
+  int pageSize,
+) => Isolate.run(() {
+  final pages = rows.map(_pageOf).toList();
+  final existingIds = pages.expand((p) => p.chains).expand(_postIdsOf).toSet();
+  final merged = mergeSyncedPages(pages, incoming, cursorBottom: cursorBottom, pageSize: pageSize);
+  if (merged == null) return (rows: null, added: 0);
+  final nextIds = merged.expand((p) => p.chains).expand(_postIdsOf).toSet();
+  final added = nextIds.difference(existingIds).length;
+  final effectiveAdded = added > 0 ? added : incoming.length;
+  return (rows: merged.map((page) => _rowOf(hash, page)).toList(), added: effectiveAdded);
+});
 
 /// Merges a first page into the cached [pages] of a chunk: on top of the cache if they share a post, in its place
 /// if not. Returns [pages] itself when the first page brings nothing new.
@@ -178,6 +265,29 @@ class FeedCache {
       return true;
     });
     if (written && nextPage.chains.isNotEmpty) _stored.add(hash);
+  }
+
+  /// Merges synced [chains] into the cache of [hash] without applying [maxCachedChainsPerChunk] trimming.
+  /// Returns the number of newly added posts (or `0` when nothing changed).
+  Future<int> mergeSyncedChains(
+    String hash,
+    List<TweetChain> chains, {
+    String? cursorBottom,
+    int pageSize = syncedChunkPageSize,
+  }) async {
+    if (chains.isEmpty) return 0;
+    final database = await _database();
+    final added = await database.transaction((transaction) async {
+      if (!_isLive(hash)) return 0;
+      final existing = await _readRows(transaction, hash);
+      final result = await _mergeSyncedIntoRows(hash, existing, chains, cursorBottom, pageSize);
+      final nextRows = result.rows;
+      if (nextRows == null) return 0;
+      await _writeRows(transaction, hash, nextRows);
+      return result.added;
+    });
+    if (added > 0) _stored.add(hash);
+    return added;
   }
 
   /// When X last answered each chunk, and when each was last asked for.

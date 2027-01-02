@@ -1,0 +1,223 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:quax/client/client.dart';
+import 'package:quax/database/repository.dart';
+import 'package:quax/group/feed_cache.dart';
+import 'package:quax/group/shown_feed.dart';
+import 'package:quax/profile/profile_model.dart';
+import 'package:quax/sync/sync_api_router.dart';
+import 'package:quax/sync/sync_archive_store.dart';
+import 'package:quax/sync/sync_client.dart';
+import 'package:quax/sync/sync_config_service.dart';
+import 'package:quax/sync/sync_http_server.dart';
+import 'package:quax/user.dart';
+
+import '../group/open_feed.dart';
+
+TweetChain _chain(String id, DateTime at) => TweetChain(
+  id: id,
+  tweets: [
+    TweetWithCard()
+      ..idStr = id
+      ..fullText = 'Synced tweet body $id ' * 8
+      ..createdAt = at,
+  ],
+  isPinned: false,
+);
+
+class _FakeProxy implements SyncProxyBackend {
+  @override
+  Future<TweetStatus> getTweet(String id, {String? cursor}) async =>
+      TweetStatus(chains: [_chain(id, DateTime.utc(2027, 1, 2))], cursorBottom: 'c2', cursorTop: null);
+
+  @override
+  Future<Profile> getProfileByScreenName(String screenName) async => Profile(
+    UserWithExtra.fromArguments(idStr: '42', screenName: screenName, possiblySensitive: false),
+    const ['pin-1'],
+  );
+
+  @override
+  Future<TweetStatus> getProfileTweets(String userId, {required bool includeReplies, String? cursor}) async =>
+      TweetStatus(chains: [_chain('pt-$userId', DateTime.utc(2027, 1, 2))], cursorBottom: null, cursorTop: null);
+
+  @override
+  Future<TweetStatus> searchTweets(String query, {String? cursor, int limit = 20}) async =>
+      TweetStatus(chains: [_chain('sr-1', DateTime.utc(2027, 1, 2))], cursorBottom: null, cursorTop: null);
+}
+
+Future<int> _reserveUnusedPort() async {
+  final socket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+  final port = socket.port;
+  await socket.close();
+  return port;
+}
+
+void main() {
+  useFreshDatabase();
+
+  const token = 'test-sync-client-bearer-token';
+
+  test('Should fall back from LAN to remote relay and re-probe LAN after cache TTL', () async {
+    final archive = SyncArchiveStore(Repository.writable);
+    final router = SyncApiRouter(
+      bearerToken: token,
+      archive: archive,
+      configBackend: SqliteSyncConfigBackend(Repository.writable),
+      proxyBackend: _FakeProxy(),
+      basePathPrefix: '/quax-sync',
+    );
+    final remoteServer = SyncHttpServer(router: router, bindAddress: InternetAddress.loopbackIPv4, port: 0);
+    await remoteServer.start();
+    addTearDown(remoteServer.stop);
+
+    final lanPort = await _reserveUnusedPort();
+    var now = DateTime.utc(2027, 1, 2, 10, 0);
+    final client = SyncClient(
+      lanUrl: 'http://127.0.0.1:$lanPort',
+      remoteUrl: 'http://127.0.0.1:${remoteServer.boundPort}/quax-sync',
+      bearerToken: token,
+      lanTimeout: const Duration(milliseconds: 500),
+      remoteTimeout: const Duration(seconds: 5),
+      channelCacheTtl: const Duration(minutes: 2),
+      now: () => now,
+    );
+
+    final fallback = await client.getStatus();
+    expect(fallback.route.channel, SyncChannelKind.remote,
+        reason: 'Unreachable LAN must fall back transparently to remote relay');
+    expect(client.cachedChannel, SyncChannelKind.remote,
+        reason: 'Successful remote fallback should be cached temporarily');
+
+    // Bring LAN server online while remote cache is still fresh.
+    final lanServer = SyncHttpServer(router: router, bindAddress: InternetAddress.loopbackIPv4, port: lanPort);
+    await lanServer.start();
+    addTearDown(lanServer.stop);
+
+    final stillRemote = await client.getStatus();
+    expect(stillRemote.route.channel, SyncChannelKind.remote,
+        reason: 'Within TTL window the cached remote route avoids repeated LAN timeouts');
+
+    // Advance past 2-minute TTL so returning home switches back to zero-traffic LAN automatically.
+    now = now.add(const Duration(minutes: 3));
+    final backToLan = await client.getStatus();
+    expect(backToLan.route.channel, SyncChannelKind.lan,
+        reason: 'Once TTL expires the client must re-probe LAN and return to direct Wi-Fi sync');
+  });
+
+  test('Should paginate syncAll, preserve >100 chains without truncation, and advance lastSyncedSeq after commit',
+      () async {
+    const hash = 'chunk-alpha';
+    final archive = SyncArchiveStore(Repository.writable, now: () => DateTime.utc(2027, 1, 2));
+    // Seed 120 posts to confirm no 100-post trimming occurs during cross-day catch-up.
+    await archive.appendChains(
+      hash,
+      [for (var i = 0; i < 120; i++) _chain('${1000 + i}', DateTime.utc(2027, 1, 1, 0, i))],
+    );
+
+    final router = SyncApiRouter(
+      bearerToken: token,
+      archive: archive,
+      configBackend: SqliteSyncConfigBackend(Repository.writable),
+      proxyBackend: _FakeProxy(),
+    );
+    final server = SyncHttpServer(router: router, bindAddress: InternetAddress.loopbackIPv4, port: 0);
+    await server.start();
+    addTearDown(server.stop);
+
+    final feedCache = FeedCache(Repository.writable);
+    final client = SyncClient(
+      lanUrl: 'http://127.0.0.1:${server.boundPort}',
+      remoteUrl: '',
+      bearerToken: token,
+    );
+
+    final seqWrites = <int>[];
+    final result = await client.syncAll(
+      feedCache: feedCache,
+      sinceSeq: 0,
+      limit: 50,
+      persistLastSeq: (seq) async => seqWrites.add(seq),
+    );
+
+    expect(result.pagesFetched, 3, reason: '120 items at limit 50 must paginate across 3 requests');
+    expect(result.fetchedItems, 120, reason: 'All 120 archived items must be fetched');
+    expect(seqWrites, [120], reason: 'lastSyncedSeq must only advance once after all pages commit');
+
+    final cachedPages = await feedCache.cachedPagesByChunk([hash]);
+    final cachedChains = cachedPages[hash]!.expand((p) => p.chains).toList();
+    expect(cachedChains.length, 120, reason: 'Synced catch-up must bypass the 100-post cache trim cap');
+
+    // Integrate with ShownFeed.rebuildPreservingPosition.
+    final initialFeed = ShownFeed(hashes: {hash}).rebuild(cachedPages);
+    expect(initialFeed.shown.length, 120, reason: 'ShownFeed should display all synced chains');
+
+    await archive.appendChains(hash, [_chain('2000', DateTime.utc(2027, 1, 2, 12, 0))]);
+    final catchup = await client.syncAll(
+      feedCache: feedCache,
+      sinceSeq: result.lastSyncedSeq,
+      persistLastSeq: (seq) async => seqWrites.add(seq),
+    );
+    expect(catchup.addedPosts, 1, reason: 'Second sync should pull only the 1 new post');
+
+    final rebuilt = initialFeed.rebuildPreservingPosition(await feedCache.cachedPagesByChunk([hash]));
+    expect(rebuilt.fellBackToLatest, isFalse, reason: 'Overlapping synced batch must preserve reading position');
+    expect(rebuilt.feed.shown.first.id, '2000', reason: 'Newly synced post should prepend at the top');
+    expect(rebuilt.feed.shown.length, 121, reason: 'All 120 older posts must remain visible below the new post');
+  });
+
+  test('Should enforce no-cookie config guard and serve read-only proxy endpoints', () async {
+    final archive = SyncArchiveStore(Repository.writable);
+    var savedMuted = jsonEncode({
+      '99': {'id': '99', 'screenName': 'reposter'},
+    });
+    final router = SyncApiRouter(
+      bearerToken: token,
+      archive: archive,
+      configBackend: SqliteSyncConfigBackend(
+        Repository.writable,
+        readMutedRepostsRaw: () async => savedMuted,
+        writeMutedRepostsRaw: (raw) async => savedMuted = raw,
+      ),
+      proxyBackend: _FakeProxy(),
+      basePathPrefix: '/quax-sync',
+    );
+    final server = SyncHttpServer(router: router, bindAddress: InternetAddress.loopbackIPv4, port: 0);
+    await server.start();
+    addTearDown(server.stop);
+
+    final client = SyncClient(
+      lanUrl: '',
+      remoteUrl: 'http://127.0.0.1:${server.boundPort}/quax-sync',
+      bearerToken: token,
+    );
+
+    for (final forbidden in ['accounts', 'encryptedAccounts', 'cookie', 'auth_token', 'settings']) {
+      await expectLater(
+        () => client.putConfig({forbidden: []}),
+        throwsA(isA<SyncConfigValidationException>()),
+        reason: 'Client must reject forbidden field $forbidden before sending over network',
+      );
+    }
+
+    final cfg = await client.getConfig();
+    expect(cfg.containsKey('accounts'), isFalse, reason: 'Config pull must never contain accounts');
+    expect((cfg['mutedRepostUsers'] as Map).containsKey('99'), isTrue,
+        reason: 'Muted repost users must round-trip via /v1/config');
+
+    final tweet = await client.getTweet('777');
+    expect(tweet.chains.single.id, '777', reason: 'Proxy tweet detail must decode TweetStatus');
+    expect(tweet.cursorBottom, 'c2', reason: 'Proxy tweet detail must preserve cursorBottom');
+
+    final profile = await client.getProfileByScreenName('@flutterdev');
+    expect(profile.user.screenName, 'flutterdev', reason: 'Proxy profile must strip leading @ and decode user');
+    expect(profile.pinnedTweets, ['pin-1'], reason: 'Proxy profile must decode pinnedTweets');
+
+    final profileTweets = await client.getProfileTweets('42', includeReplies: true);
+    expect(profileTweets.chains.single.id, 'pt-42', reason: 'Proxy profile tweets must decode TweetStatus');
+
+    final search = await client.searchTweets('from:flutterdev');
+    expect(search.chains.single.id, 'sr-1', reason: 'Proxy search must decode TweetStatus');
+  });
+}

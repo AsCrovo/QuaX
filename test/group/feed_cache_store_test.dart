@@ -273,4 +273,51 @@ void main() {
       expect(await cache.chunksWithUnrelatedPosts([]), isEmpty, reason: 'No chunk, no query');
     });
   });
+
+  group('Stage 1: FeedCache.mergeSyncedChains() merges 200+ chains without 100-chain truncation', () {
+    useFreshDatabase();
+
+    TweetChain datedChain(String id, DateTime createdAt) => TweetChain(
+      id: id,
+      tweets: [
+        TweetWithCard()
+          ..idStr = id
+          ..createdAt = createdAt,
+      ],
+      isPinned: false,
+    );
+
+    test('Should retain over 200 chains across existing and synced batches without dropping overlap anchor', () async {
+      final cache = FeedCache(Repository.writable);
+      final base = DateTime.utc(2027, 1, 1, 0);
+      final existing = [for (var i = 0; i < 40; i++) datedChain('old-$i', base.add(Duration(minutes: i)))];
+      await cache.storeFirstPage('sync_chunk', _page(existing.reversed.toList(), cursor: 'older_cursor'));
+
+      final incoming = [for (var i = 35; i < 235; i++) datedChain('old-$i', base.add(Duration(minutes: i)))];
+      final added = await cache.mergeSyncedChains('sync_chunk', incoming);
+
+      final pages = await readCachedPages(await Repository.readOnly(), 'sync_chunk');
+      final allIds = _ids(pages);
+      expect(added, 195, reason: 'Only the 195 non-overlapping new chains should count as added');
+      expect(allIds.length, 235, reason: 'Synced merge must skip the 100-chain trim cap to preserve old overlap');
+      expect(allIds.first, 'old-234', reason: 'Newest chain must remain first');
+      expect(allIds.last, 'old-0', reason: 'Oldest anchor chain must not be evicted');
+      expect(pages.last.cursor, 'older_cursor', reason: 'Tail pagination cursor must be preserved');
+      expect(pages.length, greaterThan(1), reason: 'Large merges must split into bounded rows of <=50 chains');
+    });
+
+    test('Should return zero and emit nothing when all synced chains already exist', () async {
+      final cache = FeedCache(Repository.writable);
+      final existing = [datedChain('a', DateTime.utc(2027, 1, 1))];
+      await cache.mergeSyncedChains('sync_chunk', existing);
+      final announced = <String>[];
+      cache.stored.listen(announced.add);
+
+      final added = await cache.mergeSyncedChains('sync_chunk', existing);
+      await pumpEventQueue();
+
+      expect(added, 0, reason: 'Duplicate sync batch must not write again');
+      expect(announced, isEmpty, reason: 'No listeners should rebuild when nothing changed');
+    });
+  });
 }

@@ -1,5 +1,14 @@
 [
   {
+    "version": "5.3.0",
+    "notes": [
+      "Added built-in three-mode sync architecture in a single APK: Standalone (default, zero background overhead), Collector server (spare device with SQLite v36 archive, LAN HTTP server, Android foreground service, and optional WSS reverse-tunnel relay), and Sync client (primary device with zero direct X requests for group feeds)",
+      "Added automatic dual-address routing (LAN-first with 2 s probe timeout + automatic HTTPS relay fallback, re-probing LAN after 2 min so returning to Wi-Fi switches back to zero-traffic direct sync)",
+      "Added paginated incremental catch-up via FeedCache.mergeSyncedChains (bypassing the 100-post trim cap and advancing lastSyncedSeq only after all pages commit), seamlessly integrated with Keep reading position on refresh, NewPostsPill, and day/media/repost filters",
+      "Added non-sensitive config sync (subscriptions, groups, fetch options, and muted repost users; X accounts and cookies are strictly blocked), one-tap JSON/Base64 pairing export & import, and transparent read-only collector proxy routing for tweet details, profiles, and online day browsing"
+    ]
+  },
+  {
     "version": "5.2.1",
     "notes": [
       "Fixed feeds, profiles, search, and trends failing with HTTP 404 (e.g. abs.twimg.com/x-web/x-web/assets/c1e8a5d20e0fe.js) after X began redirecting module scripts through an HTML import map (backported upstream Teskann/QuaX PR #521 / ae0ba291)",

@@ -46,6 +46,26 @@ const optionOnlyMediaFeeds = 'feeds.only_media';
 const optionHideRepostsFeeds = 'feeds.hide_reposts';
 const optionMutedRepostUsers = 'feeds.muted_repost_users';
 
+const optionSyncRole = 'sync.role';
+const optionSyncServerPort = 'sync.server_port';
+const optionSyncServerToken = 'sync.server_token';
+const optionSyncServerRequestIntervalSeconds = 'sync.server_request_interval_seconds';
+const optionSyncServerRoundIntervalMinutes = 'sync.server_round_interval_minutes';
+const optionSyncServerQuietStartHour = 'sync.server_quiet_start_hour';
+const optionSyncServerQuietEndHour = 'sync.server_quiet_end_hour';
+const optionSyncServerQuietMode = 'sync.server_quiet_mode';
+const optionSyncServerRetentionDays = 'sync.server_retention_days';
+const optionSyncServerAutoStart = 'sync.server_auto_start';
+const optionSyncServerRelayEnabled = 'sync.server_relay_enabled';
+const optionSyncServerRelayUrl = 'sync.server_relay_url';
+
+const optionSyncClientLanUrl = 'sync.client_lan_url';
+const optionSyncClientRemoteUrl = 'sync.client_remote_url';
+const optionSyncClientToken = 'sync.client_token';
+const optionSyncClientAutoSync = 'sync.client_auto_sync';
+const optionSyncClientPreferProxy = 'sync.client_prefer_proxy';
+const optionSyncClientLastSeq = 'sync.client_last_seq';
+
 const alwaysShowFullTweetContents = 'always_show_full_tweet_contents';
 
 const optionSubscriptionOrderByAscending = 'subscription.order_by.ascending';
@@ -131,6 +151,7 @@ const routeSavedFolders = '/saved/folders';
 const routeSettings = '/settings';
 const routeSettingsExport = '/settings/export';
 const routeSettingsHome = '/settings/home';
+const routeSettingsSync = '/settings/sync';
 const routeStatus = '/status';
 
 const discordInviteUrl = 'https://discord.gg/K7UHuywPWD';

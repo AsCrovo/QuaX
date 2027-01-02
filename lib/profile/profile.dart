@@ -3,6 +3,8 @@ import 'package:extended_nested_scroll_view/extended_nested_scroll_view.dart';
 import 'package:flutter_triple/flutter_triple.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:quax/profile/_profile_metadata.dart';
+import 'package:quax/client/client.dart';
+import 'package:quax/sync/sync_controller.dart';
 import 'package:quax/tweet/date_filter.dart';
 import 'package:quax/tweet/date_filter_widgets.dart';
 import 'package:quax/tweet/day_browse_screen.dart';
@@ -81,7 +83,12 @@ class ProfileScreen extends StatelessWidget {
     return Provider(
         create: (context) {
           final subscriptions = context.read<SubscriptionsModel>();
-          return ProfileModel()
+          final sync = readOptionalProvider<SyncController?>(context);
+          return ProfileModel(
+              loadByScreenName: (screenName) => (sync != null && sync.shouldUseProxy)
+                  ? sync.proxyGetProfileByScreenName(screenName)
+                  : Twitter.getProfileByScreenName(screenName),
+            )
             ..observer(onState: (profile) => subscriptions.refreshSubscriptions([profile.user]))
             ..loadProfileByScreenName(args.screenName!);
         },

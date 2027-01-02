@@ -43,6 +43,9 @@ class BackgroundRefreshModel extends Store<BackgroundRefreshState> {
   final void Function(Iterable<UserWithExtra> authors) onAuthors;
   final Random random;
 
+  /// When returning false (e.g. primary reader in sync-client mode), direct X feed polling is completely disabled.
+  final bool Function()? isDirectRefreshAllowed;
+
   /// The searches on their way, by chunk, telling how X answered.
   final Map<String, Future<_SearchOutcome>> _searches = {};
 
@@ -85,7 +88,10 @@ class BackgroundRefreshModel extends Store<BackgroundRefreshState> {
     required this.shownFeed,
     required this.onAuthors,
     required this.random,
+    this.isDirectRefreshAllowed,
   }) : super(const BackgroundRefreshState());
+
+  bool get _directAllowed => isDirectRefreshAllowed?.call() ?? true;
 
   /// Follows the chunks of the feeds and the shown feed, and runs while [lifecycleState] says the app is on screen.
   Future<void> start(AppLifecycleState? lifecycleState) async {
@@ -183,7 +189,7 @@ class BackgroundRefreshModel extends Store<BackgroundRefreshState> {
   /// Refreshes one chunk of the shown feed, unless one was asked lately or X refuses every account. A feed of one chunk
   /// waits for the user to pull it, once it loaded.
   void _refreshIfLate() {
-    if (isFullRefreshRunning) return;
+    if (!_directAllowed || isFullRefreshRunning) return;
     final shown = _shownChunks.toList();
     if (!_running || accounts().isEmpty || !shown.any(_canLoad)) return;
     if (shown.length == 1 && _times[shown.single.hash]?.refreshedAt != null) return;
@@ -194,6 +200,7 @@ class BackgroundRefreshModel extends Store<BackgroundRefreshState> {
   /// Refreshes the chunk of the feed made of [hashes] that needs it most, on a pull of the user. Returns once its posts
   /// are in the cache, telling whether X answered. A search of the feed already on its way is not sent twice.
   Future<bool> refreshFeed(Set<String> hashes) async {
+    if (!_directAllowed) return false;
     // The feed was just edited, or the app just started
     if (!hashes.every(_chunksByHash.containsKey)) await _latestReload();
     final chunks = _chunks.where((chunk) => hashes.contains(chunk.hash));
@@ -212,6 +219,9 @@ class BackgroundRefreshModel extends Store<BackgroundRefreshState> {
     void Function(FullRefreshProgress progress)? onProgress,
     Future<void> Function(FullRefreshProgress progress)? onChunkCompleted,
   }) async {
+    if (!_directAllowed) {
+      return FullRefreshProgress(totalChunks: 0, isRunning: false, stopReason: FullRefreshStopReason.cancelled);
+    }
     if (isFullRefreshRunning) {
       return FullRefreshProgress(totalChunks: 0, isRunning: false, stopReason: FullRefreshStopReason.cancelled);
     }
@@ -396,7 +406,7 @@ class BackgroundRefreshModel extends Store<BackgroundRefreshState> {
 
   void _searchAsGuestOnce() {
     final chunk = _chunksByHash[_shownChunks.firstOrNull?.hash];
-    if (!_running || !_guestSearchDue || accounts().isNotEmpty || chunk == null) return;
+    if (!_directAllowed || !_running || !_guestSearchDue || accounts().isNotEmpty || chunk == null) return;
     _guestSearchDue = false;
     if (!_searches.containsKey(chunk.hash)) unawaited(_searchAsGuest(chunk));
   }
@@ -524,7 +534,7 @@ class BackgroundRefreshModel extends Store<BackgroundRefreshState> {
   /// Plans the next request of the loop, unless the user would be idle by then: the next touch plans it again.
   void _scheduleLoop() {
     _timer?.cancel();
-    if (!_running || !_loaded || isFullRefreshRunning) return;
+    if (!_directAllowed || !_running || !_loaded || isFullRefreshRunning) return;
     final plan = planNextRefresh(_refreshState(), random);
     if (plan == null || _isIdle(plan.start)) return;
     final wait = plan.start.difference(_now());

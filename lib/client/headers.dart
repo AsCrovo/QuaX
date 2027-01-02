@@ -3,6 +3,8 @@ import 'package:quax/client/x_client_transaction_id/client_transaction.dart';
 import 'package:quax/constants.dart';
 import 'package:quax/utils/success_cache.dart';
 
+const clientTransactionTtl = Duration(hours: 12);
+
 class TwitterHeaders {
   static final Map<String, String> _baseHeaders = {
     'accept': '*/*',
@@ -18,7 +20,10 @@ class TwitterHeaders {
     'x-twitter-client-language': 'en',
   };
 
-  static final _clientTransaction = SuccessCache(ClientTransaction.initialize);
+  static final _clientTransaction = SuccessCache(ClientTransaction.initialize, ttl: clientTransactionTtl);
+
+  /// Forces the next X request to re-fetch `x.com/home` and rebuild the transaction signer.
+  static void invalidateClientTransaction() => _clientTransaction.invalidate();
 
   static Future<Map<String, String>?> getXClientTransactionIdHeader(Uri? uri) async {
     if (uri == null) {
@@ -26,7 +31,12 @@ class TwitterHeaders {
     }
 
     final ct = await _clientTransaction();
-    return {'x-client-transaction-id': ct.generateTransactionId('GET', uri.path)};
+    try {
+      return {'x-client-transaction-id': ct.generateTransactionId('GET', uri.path)};
+    } catch (_) {
+      invalidateClientTransaction();
+      rethrow;
+    }
   }
 
   // Chrome sends header names in lowercase, but http 1.7 keeps their case, and older accounts saved a "Cookie" header.

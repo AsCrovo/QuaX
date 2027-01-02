@@ -6,6 +6,7 @@ import 'package:quax/client/client.dart';
 import 'package:quax/constants.dart';
 import 'package:quax/generated/l10n.dart';
 import 'package:quax/group/feed_cache.dart';
+import 'package:quax/sync/sync_controller.dart';
 import 'package:quax/tweet/conversation.dart';
 import 'package:quax/tweet/date_filter.dart';
 import 'package:quax/tweet/date_filter_widgets.dart';
@@ -312,6 +313,7 @@ class _DayBrowseView extends StatefulWidget {
 
 class _DayBrowseViewState extends State<_DayBrowseView> {
   late final DayBrowseModel _model;
+  SyncController? _syncController;
   FeedFilterStore? _filterStore;
   Disposer? _stopFilters;
   MutedRepostsStore? _mutedStore;
@@ -321,10 +323,18 @@ class _DayBrowseViewState extends State<_DayBrowseView> {
   @override
   void initState() {
     super.initState();
+    _syncController = readOptionalProvider<SyncController?>(context);
     _filterStore = widget.args.filterStore;
     _model = DayBrowseModel(
       source: widget.args.source,
       initialDay: widget.args.initialDay,
+      fetcher: (query, {cursor}) {
+        final sync = _syncController;
+        if (sync != null && sync.shouldUseProxy) {
+          return sync.proxySearchTweets(query, cursor: cursor);
+        }
+        return Twitter.searchTweets(query, cursor: cursor, product: 'Latest');
+      },
       initialFilters: _filterStore?.state ?? FeedFilterOptions.none,
     );
     if (_filterStore != null) {

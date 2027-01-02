@@ -48,8 +48,13 @@ import 'package:quax/settings/_home.dart';
 import 'package:quax/settings/media_quality_migration.dart';
 import 'package:quax/settings/settings.dart';
 import 'package:quax/settings/settings_export_screen.dart';
+import 'package:quax/settings/sync_settings_screen.dart';
 import 'package:quax/status.dart';
 import 'package:quax/subscriptions/users_model.dart';
+import 'package:quax/sync/sync_archive_store.dart';
+import 'package:quax/sync/sync_config.dart';
+import 'package:quax/sync/sync_config_service.dart';
+import 'package:quax/sync/sync_controller.dart';
 import 'package:quax/trends/trends_model.dart';
 import 'package:quax/tweet/_video.dart';
 import 'package:quax/ui/discord_popup.dart';
@@ -203,8 +208,9 @@ Future<void> _decideOnboarding(BasePrefService prefs, SubscriptionsModel subscri
 BackgroundRefreshModel _backgroundRefresh(
   FeedCache feedCache,
   ShownFeedId shownFeedId,
-  SubscriptionsModel subscriptionsModel,
-) {
+  SubscriptionsModel subscriptionsModel, {
+  bool Function()? isDirectRefreshAllowed,
+}) {
   return BackgroundRefreshModel(
     cache: feedCache,
     fetch: RegulatedFetch.instance,
@@ -214,6 +220,7 @@ BackgroundRefreshModel _backgroundRefresh(
     shownFeed: shownFeedId,
     onAuthors: (authors) => unawaited(subscriptionsModel.refreshSubscriptions(authors)),
     random: Random(),
+    isDirectRefreshAllowed: isDirectRefreshAllowed,
   );
 }
 
@@ -266,6 +273,7 @@ Future<void> main() async {
     optionNewPostsPillTimeoutSeconds: 5,
     alwaysShowFullTweetContents: false,
     ...subscriptionPrefDefaults,
+    ...syncPrefDefaults,
     optionThemeMode: 'system',
     optionThemeColor: AccentColor.blue.name,
     optionThemeTrueBlack: false,
@@ -317,7 +325,28 @@ Future<void> main() async {
     unawaited(feedCache.purgeOrphans());
     final defaultTab = feedTabFromId(prefService.get<String>(optionHomeDefaultFeedTab));
     final shownFeedId = ShownFeedId(mainFeed: feedIdOfTab(defaultTab));
-    final backgroundRefresh = _backgroundRefresh(feedCache, shownFeedId, subscriptionsModel);
+    final packageInfo = await PackageInfo.fromPlatform();
+    final mutedRepostsStore = MutedRepostsStore(prefService);
+    final syncController = SyncController(
+      prefs: prefService,
+      feedCache: feedCache,
+      archive: SyncArchiveStore(Repository.writable),
+      configBackend: SqliteSyncConfigBackend(Repository.writable, prefs: prefService),
+      onConfigPulled: () async {
+        await groupsModel.reloadGroups();
+        await subscriptionsModel.reloadSubscriptions();
+        await feedCache.purgeOrphans();
+        mutedRepostsStore.reload();
+      },
+      appVersion: packageInfo.version,
+    );
+    final backgroundRefresh = _backgroundRefresh(
+      feedCache,
+      shownFeedId,
+      subscriptionsModel,
+      isDirectRefreshAllowed: () => !syncController.isClientMode,
+    );
+    unawaited(syncController.initializeOnLaunch());
     // Starts the loop once the accounts are read, without making the launch wait for them
     unawaited(
       getAccounts()
@@ -332,13 +361,12 @@ Future<void> main() async {
 
     await _decideOnboarding(prefService, subscriptionsModel);
 
-    var releaseNotesModel = ReleaseNotesModel((await PackageInfo.fromPlatform()).version);
+    var releaseNotesModel = ReleaseNotesModel(packageInfo.version);
     await releaseNotesModel.load();
 
     var trendLocationModel = UserTrendLocationModel(prefService);
 
     var videoPlayerBudget = await loadVideoPlayerBudget();
-    final mutedRepostsStore = MutedRepostsStore(prefService);
 
     // Every touch of the screen tells the background refresh that someone is reading
     runApp(Listener(
@@ -356,6 +384,7 @@ Future<void> main() async {
             Provider(create: (context) => BackInterceptors()),
             Provider(create: (context) => releaseNotesModel),
             Provider<MutedRepostsStore>.value(value: mutedRepostsStore),
+            Provider<SyncController>.value(value: syncController),
             Provider(create: (context) => VideoControllerPool(maxSize: videoPlayerBudget)),
             Provider(create: (context) => homeModel),
             ChangeNotifierProvider(create: (context) => importDataModel),
@@ -537,6 +566,7 @@ class _FritterAppState extends State<FritterApp> {
           routeSettings: (context) => const SettingsScreen(),
           routeSettingsExport: (context) => const SettingsExportScreen(),
           routeSettingsHome: (context) => const SettingsHomeFragment(),
+          routeSettingsSync: (context) => const SyncSettingsScreen(),
           routeStatus: (context) => const StatusScreen(),
         },
         builder: (context, child) {

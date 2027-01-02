@@ -13,6 +13,8 @@ const String databaseName = 'quax.db';
 
 const String tableFeedGroupChunk = 'feed_group_chunk';
 const String tableFeedGroupChunkRefresh = 'feed_group_chunk_refresh';
+const String tableSyncPostArchive = 'sync_post_archive';
+const String tableSyncChunkState = 'sync_chunk_state';
 // Dropped in version 30
 const String tableFeedGroupCursor = 'feed_group_cursor';
 
@@ -32,7 +34,7 @@ const String tableAccounts = 'accounts';
 
 const String tableInstalledVersion = 'installed_version';
 
-const int databaseVersion = 35;
+const int databaseVersion = 36;
 
 class Repository {
   static final log = Logger('Repository');
@@ -339,6 +341,36 @@ class Repository {
             'SELECT hash, loaded_at, loaded_at FROM ('
             "SELECT hash, strftime('%s', MAX(created_at)) * 1000 AS loaded_at "
             'FROM $tableFeedGroupChunk GROUP BY hash)'),
+      ],
+      36: [
+        SqlMigration(
+            'CREATE TABLE IF NOT EXISTS $tableSyncPostArchive ('
+            'seq INTEGER PRIMARY KEY AUTOINCREMENT, '
+            'chunk_hash VARCHAR NOT NULL, '
+            'chain_id VARCHAR NOT NULL, '
+            'newest_post_id VARCHAR NOT NULL, '
+            'newest_created_at INTEGER, '
+            'payload_json TEXT NOT NULL, '
+            'collected_at INTEGER NOT NULL, '
+            'UNIQUE(chunk_hash, chain_id, newest_post_id))',
+            reverseSql: 'DROP TABLE IF EXISTS $tableSyncPostArchive'),
+        SqlMigration(
+            'CREATE INDEX IF NOT EXISTS idx_sync_archive_chunk_seq '
+            'ON $tableSyncPostArchive (chunk_hash, seq)',
+            reverseSql: 'DROP INDEX IF EXISTS idx_sync_archive_chunk_seq'),
+        SqlMigration(
+            'CREATE INDEX IF NOT EXISTS idx_sync_archive_collected '
+            'ON $tableSyncPostArchive (collected_at)',
+            reverseSql: 'DROP INDEX IF EXISTS idx_sync_archive_collected'),
+        SqlMigration(
+            'CREATE TABLE IF NOT EXISTS $tableSyncChunkState ('
+            'chunk_hash VARCHAR PRIMARY KEY, '
+            'last_polled_at INTEGER, '
+            'last_attempted_at INTEGER, '
+            'newest_post_id VARCHAR, '
+            'last_error TEXT, '
+            'has_gap INTEGER NOT NULL DEFAULT 0)',
+            reverseSql: 'DROP TABLE IF EXISTS $tableSyncChunkState'),
       ],
     });
   }

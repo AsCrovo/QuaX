@@ -90,6 +90,9 @@ class ShownFeedModel extends Store<ShownFeedView> {
   /// Sends a request of the user, for the next pages X has to answer. Null for the client of the app.
   final Future<http.Response> Function(Uri uri)? send;
 
+  /// When returning false (sync-client mode), pagination reads only already-cached pages and never calls X directly.
+  final bool Function()? allowRemotePaging;
+
   Map<String, FeedChunk> _chunks;
   StreamSubscription<String>? _storedSubscription;
 
@@ -98,9 +101,14 @@ class ShownFeedModel extends Store<ShownFeedView> {
   int _rebuilds = 0;
   bool _destroyed = false;
 
-  ShownFeedModel({required this.cache, required List<FeedChunk> chunks, required this.onAuthors, this.send})
-    : _chunks = {for (final chunk in chunks) chunk.hash: chunk},
-      super(ShownFeedView(ShownFeed(hashes: chunks.map((chunk) => chunk.hash).toSet())));
+  ShownFeedModel({
+    required this.cache,
+    required List<FeedChunk> chunks,
+    required this.onAuthors,
+    this.send,
+    this.allowRemotePaging,
+  }) : _chunks = {for (final chunk in chunks) chunk.hash: chunk},
+       super(ShownFeedView(ShownFeed(hashes: chunks.map((chunk) => chunk.hash).toSet())));
 
   ShownFeed get feed => state.feed;
 
@@ -254,6 +262,9 @@ class ShownFeedModel extends Store<ShownFeedView> {
   Future<TweetStatus> _nextPage(FeedChunk chunk, String cursor) async {
     final cached = await cache.cachedPageAfter(chunk.hash, cursor);
     if (cached != null) return TweetStatus(chains: cached.chains, cursorBottom: cached.cursor, cursorTop: null);
+    if (allowRemotePaging != null && !allowRemotePaging!()) {
+      return TweetStatus(chains: const [], cursorBottom: null, cursorTop: null);
+    }
     final page = await fetchChunkPage(chunk, cursor, send: send);
     await cache.storeNextPage(chunk.hash, cursor, page);
     onAuthors(authorsOf(page.chains));

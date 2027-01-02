@@ -423,6 +423,8 @@ class MutedRepostsStore extends Store<MutedReposts> {
 
   Future<void> clearAll() => _commit(MutedReposts.empty);
 
+  void reload() => update(readMutedReposts(prefs));
+
   Future<void> _commit(MutedReposts next) async {
     if (state == next) return;
     update(next);

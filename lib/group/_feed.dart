@@ -15,6 +15,8 @@ import 'package:quax/group/refresh/shown_feed_id.dart';
 import 'package:quax/group/shown_feed_model.dart';
 import 'package:flutter_triple/flutter_triple.dart';
 import 'package:quax/subscriptions/users_model.dart';
+import 'package:quax/sync/sync_client.dart';
+import 'package:quax/sync/sync_controller.dart';
 import 'package:quax/tweet/date_filter.dart';
 import 'package:quax/tweet/date_filter_widgets.dart';
 import 'package:quax/tweet/day_browse_screen.dart';
@@ -54,11 +56,13 @@ class _SubscriptionGroupFeedState extends State<SubscriptionGroupFeed> {
   void initState() {
     super.initState();
     final subscriptions = context.read<SubscriptionsModel>();
+    final sync = readOptionalProvider<SyncController?>(context);
     _model = context.read<ShownFeedHolder>().open(
       () => ShownFeedModel(
         cache: context.read<FeedCache>(),
         chunks: widget.chunks,
         onAuthors: (authors) => unawaited(subscriptions.refreshSubscriptions(authors)),
+        allowRemotePaging: sync == null ? null : () => !sync.isClientMode,
       ),
     );
     // The list kept by the page may come from before an edit
@@ -170,8 +174,76 @@ class EmptyGroupFeed extends StatelessWidget {
   const EmptyGroupFeed({super.key, required this.groupId, this.accounts = getAccounts});
 
   @override
-  Widget build(BuildContext context) =>
-      StreamBuilder(stream: accountsChanged, builder: (context, _) => _content(context));
+  Widget build(BuildContext context) {
+    final sync = readOptionalProvider<SyncController?>(context);
+    if (sync != null && sync.isClientMode) {
+      return ScopedBuilder<SyncController, SyncControllerState>(
+        store: sync,
+        onState: (context, syncState) => _syncEmptyContent(context, sync, syncState),
+      );
+    }
+    return StreamBuilder(stream: accountsChanged, builder: (context, _) => _content(context));
+  }
+
+  Widget _syncEmptyContent(BuildContext context, SyncController sync, SyncControllerState syncState) {
+    final l10n = L10n.of(context);
+    final colors = Theme.of(context).colorScheme;
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.sync_rounded, size: 48, color: colors.primary),
+            const SizedBox(height: 12),
+            Text(
+              l10n.sync_empty_feed_hint,
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: colors.onSurfaceVariant),
+            ),
+            if (syncState.lastSyncError != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                syncState.lastSyncError!,
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(color: colors.error),
+              ),
+            ],
+            const SizedBox(height: 16),
+            FilledButton.tonalIcon(
+              onPressed: syncState.syncing
+                  ? null
+                  : () async {
+                      final result = await sync.syncNow();
+                      if (result != null && context.mounted) {
+                        await _maybeHandleSyncEmptyHint(context, result);
+                      }
+                    },
+              icon: syncState.syncing
+                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.sync),
+              label: Text(syncState.syncing ? l10n.sync_syncing : l10n.sync_now),
+            ),
+            const SizedBox(height: 4),
+            TextButton(
+              onPressed: () => Navigator.pushNamed(context, routeSettingsSync),
+              child: Text(l10n.sync_settings_title),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _maybeHandleSyncEmptyHint(BuildContext context, SyncRunResult result) async {
+    final l10n = L10n.of(context);
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (result.addedPosts > 0) {
+      messenger?.showSnackBar(SnackBar(content: Text(l10n.sync_result_added(result.addedPosts))));
+    } else if (result.truncated) {
+      messenger?.showSnackBar(SnackBar(content: Text(l10n.sync_warning_truncated)));
+    }
+  }
 
   Widget _content(BuildContext context) {
     return FutureBuilder<List<Account>>(

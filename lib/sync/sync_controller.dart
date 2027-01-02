@@ -1,0 +1,733 @@
+import 'dart:async';
+
+import 'package:flutter_triple/flutter_triple.dart';
+import 'package:logging/logging.dart';
+import 'package:pref/pref.dart';
+import 'package:quax/client/accounts.dart';
+import 'package:quax/client/client.dart';
+import 'package:quax/constants.dart';
+import 'package:quax/group/feed_cache.dart';
+import 'package:quax/profile/profile_model.dart';
+import 'package:quax/sync/sync_api_router.dart';
+import 'package:quax/sync/sync_archive_store.dart';
+import 'package:quax/sync/sync_client.dart';
+import 'package:quax/sync/sync_collector_service.dart';
+import 'package:quax/sync/sync_config.dart';
+import 'package:quax/sync/sync_config_service.dart';
+import 'package:quax/sync/sync_foreground_service.dart';
+import 'package:quax/sync/sync_http_server.dart';
+import 'package:quax/sync/sync_models.dart';
+import 'package:quax/sync/sync_relay_tunnel.dart';
+
+/// Immutable UI snapshot exposed by [SyncController].
+class SyncControllerState {
+  final SyncRole role;
+  final SyncSettingsData settings;
+  final bool serverRunning;
+  final bool serverBusy;
+  final SyncCollectorStatus collectorStatus;
+  final SyncTunnelState tunnelState;
+  final String? tunnelError;
+  final List<String> lanAddresses;
+  final int totalRows;
+  final int collectedToday;
+  final int chunkCount;
+  final int gapCount;
+  final bool ignoringBatteryOptimizations;
+
+  final bool syncing;
+  final bool configBusy;
+  final DateTime? lastSyncAt;
+  final int lastSyncAdded;
+  final SyncRouteInfo? lastSyncRoute;
+  final String? lastSyncError;
+  final bool lastSyncTruncated;
+  final int lastSyncGaps;
+  final String? serverAlertCode;
+  final String? serverAlertMessage;
+  final SyncClientStatus? lastServerStatus;
+
+  const SyncControllerState({
+    this.role = SyncRole.standalone,
+    this.settings = const SyncSettingsData(),
+    this.serverRunning = false,
+    this.serverBusy = false,
+    this.collectorStatus = const SyncCollectorStatus(),
+    this.tunnelState = SyncTunnelState.disconnected,
+    this.tunnelError,
+    this.lanAddresses = const [],
+    this.totalRows = 0,
+    this.collectedToday = 0,
+    this.chunkCount = 0,
+    this.gapCount = 0,
+    this.ignoringBatteryOptimizations = true,
+    this.syncing = false,
+    this.configBusy = false,
+    this.lastSyncAt,
+    this.lastSyncAdded = 0,
+    this.lastSyncRoute,
+    this.lastSyncError,
+    this.lastSyncTruncated = false,
+    this.lastSyncGaps = 0,
+    this.serverAlertCode,
+    this.serverAlertMessage,
+    this.lastServerStatus,
+  });
+
+  SyncControllerState copyWith({
+    SyncRole? role,
+    SyncSettingsData? settings,
+    bool? serverRunning,
+    bool? serverBusy,
+    SyncCollectorStatus? collectorStatus,
+    SyncTunnelState? tunnelState,
+    String? tunnelError,
+    bool clearTunnelError = false,
+    List<String>? lanAddresses,
+    int? totalRows,
+    int? collectedToday,
+    int? chunkCount,
+    int? gapCount,
+    bool? ignoringBatteryOptimizations,
+    bool? syncing,
+    bool? configBusy,
+    DateTime? lastSyncAt,
+    int? lastSyncAdded,
+    SyncRouteInfo? lastSyncRoute,
+    String? lastSyncError,
+    bool clearLastSyncError = false,
+    bool? lastSyncTruncated,
+    int? lastSyncGaps,
+    String? serverAlertCode,
+    String? serverAlertMessage,
+    bool clearServerAlert = false,
+    SyncClientStatus? lastServerStatus,
+  }) => SyncControllerState(
+    role: role ?? this.role,
+    settings: settings ?? this.settings,
+    serverRunning: serverRunning ?? this.serverRunning,
+    serverBusy: serverBusy ?? this.serverBusy,
+    collectorStatus: collectorStatus ?? this.collectorStatus,
+    tunnelState: tunnelState ?? this.tunnelState,
+    tunnelError: clearTunnelError ? null : (tunnelError ?? this.tunnelError),
+    lanAddresses: lanAddresses ?? this.lanAddresses,
+    totalRows: totalRows ?? this.totalRows,
+    collectedToday: collectedToday ?? this.collectedToday,
+    chunkCount: chunkCount ?? this.chunkCount,
+    gapCount: gapCount ?? this.gapCount,
+    ignoringBatteryOptimizations: ignoringBatteryOptimizations ?? this.ignoringBatteryOptimizations,
+    syncing: syncing ?? this.syncing,
+    configBusy: configBusy ?? this.configBusy,
+    lastSyncAt: lastSyncAt ?? this.lastSyncAt,
+    lastSyncAdded: lastSyncAdded ?? this.lastSyncAdded,
+    lastSyncRoute: lastSyncRoute ?? this.lastSyncRoute,
+    lastSyncError: clearLastSyncError ? null : (lastSyncError ?? this.lastSyncError),
+    lastSyncTruncated: lastSyncTruncated ?? this.lastSyncTruncated,
+    lastSyncGaps: lastSyncGaps ?? this.lastSyncGaps,
+    serverAlertCode: clearServerAlert ? null : (serverAlertCode ?? this.serverAlertCode),
+    serverAlertMessage: clearServerAlert ? null : (serverAlertMessage ?? this.serverAlertMessage),
+    lastServerStatus: lastServerStatus ?? this.lastServerStatus,
+  );
+}
+
+/// Coordinates standalone / collector-server / primary-client modes across the entire app.
+class SyncController extends Store<SyncControllerState> {
+  static final _log = Logger('SyncController');
+  static const Duration defaultAutoSyncThrottle = Duration(seconds: 30);
+
+  final BasePrefService prefs;
+  final FeedCache feedCache;
+  final SyncArchiveStore archive;
+  final SyncConfigBackend configBackend;
+  final SyncForegroundServiceBridge foregroundService;
+  final Future<void> Function()? onConfigPulled;
+  final bool Function() _hasLocalAccount;
+  final String appVersion;
+  final Duration autoSyncThrottle;
+  final DateTime Function() _now;
+  final SyncClient Function(SyncSettingsData settings) _clientFactory;
+
+  final _syncCompleted = StreamController<SyncRunResult>.broadcast();
+
+  SyncHttpServer? _httpServer;
+  SyncCollectorService? _collector;
+  SyncRelayTunnelClient? _tunnel;
+  SyncClient? _client;
+  Future<SyncRunResult?>? _activeSync;
+  bool _destroyed = false;
+
+  SyncController({
+    required this.prefs,
+    required this.feedCache,
+    required this.archive,
+    required this.configBackend,
+    this.foregroundService = const SyncForegroundServiceBridge(),
+    this.onConfigPulled,
+    bool Function()? hasLocalAccount,
+    this.appVersion = '5.3.0',
+    this.autoSyncThrottle = defaultAutoSyncThrottle,
+    DateTime Function()? now,
+    SyncClient Function(SyncSettingsData settings)? clientFactory,
+  }) : _hasLocalAccount = hasLocalAccount ?? (() => knownAccounts.isNotEmpty),
+       _now = now ?? DateTime.now,
+       _clientFactory = clientFactory ?? _defaultClientFactory,
+       super(_initialState(prefs)) {
+    if (state.settings.hasClientConfig) {
+      _client = _clientFactory(state.settings);
+    }
+  }
+
+  static SyncControllerState _initialState(BasePrefService prefs) {
+    final settings = SyncSettingsData.fromPrefs(prefs);
+    return SyncControllerState(role: settings.role, settings: settings);
+  }
+
+  static SyncClient _defaultClientFactory(SyncSettingsData settings) => SyncClient(
+    lanUrl: settings.clientLanUrl,
+    remoteUrl: settings.clientRemoteUrl,
+    bearerToken: settings.clientToken,
+  );
+
+  /// Fires after every successful incremental sync so mounted feeds rebuild preserving position.
+  Stream<SyncRunResult> get syncCompleted => _syncCompleted.stream;
+
+  SyncRole get role => state.role;
+
+  bool get isStandalone => state.role == SyncRole.standalone;
+
+  bool get isServerMode => state.role == SyncRole.server;
+
+  bool get isClientMode => state.role == SyncRole.client;
+
+  /// Whether details, profiles, and online day browse should route through the collector read-only proxy.
+  bool get shouldUseProxy => shouldUseSyncProxy(
+    role: state.role,
+    preferProxy: state.settings.clientPreferProxy,
+    hasLocalAccount: _hasLocalAccount(),
+  );
+
+  /// Initializes background services according to the persisted role. Zero overhead in standalone mode.
+  Future<void> initializeOnLaunch() async {
+    final settings = SyncSettingsData.fromPrefs(prefs);
+    update(state.copyWith(role: settings.role, settings: settings));
+    if (settings.role == SyncRole.server) {
+      await startServer();
+    } else if (settings.role == SyncRole.client) {
+      _rebuildClient(settings);
+      if (settings.clientAutoSync && settings.hasClientConfig) {
+        unawaited(syncNow(respectThrottle: true));
+      }
+    }
+  }
+
+  /// Switches the operating mode cleanly, stopping any services from the previous role.
+  Future<void> setRole(SyncRole nextRole) async {
+    if (nextRole == state.role) return;
+    await prefs.set<String>(optionSyncRole, nextRole.name);
+    if (nextRole != SyncRole.server) {
+      await stopServer();
+    }
+    final settings = SyncSettingsData.fromPrefs(prefs);
+    _rebuildClient(settings);
+    update(
+      state.copyWith(
+        role: nextRole,
+        settings: settings,
+        clearLastSyncError: true,
+        clearServerAlert: true,
+      ),
+    );
+    if (nextRole == SyncRole.server) {
+      await refreshServerDiagnostics();
+    }
+  }
+
+  /// Reloads preferences from [prefs] and updates the in-memory [SyncClient] instance.
+  SyncSettingsData reloadSettings() {
+    final settings = SyncSettingsData.fromPrefs(prefs);
+    _rebuildClient(settings);
+    update(state.copyWith(role: settings.role, settings: settings));
+    return settings;
+  }
+
+  /// Saves collector server configuration fields to [prefs].
+  Future<void> saveServerSettings({
+    required int port,
+    required String token,
+    required int requestIntervalSeconds,
+    required int roundIntervalMinutes,
+    required int quietStartHour,
+    required int quietEndHour,
+    required SyncQuietSetting quietSetting,
+    required int retentionDays,
+    required bool autoStart,
+    required bool relayEnabled,
+    required String relayUrl,
+  }) async {
+    final safeToken = token.trim().isEmpty ? generateSyncToken() : token.trim();
+    await prefs.set<int>(optionSyncServerPort, port.clamp(1024, 65535));
+    await prefs.set<String>(optionSyncServerToken, safeToken);
+    await prefs.set<int>(
+      optionSyncServerRequestIntervalSeconds,
+      requestIntervalSeconds.clamp(
+        SyncCollectorConfig.minAllowedRequestIntervalSeconds,
+        SyncCollectorConfig.maxAllowedRequestIntervalSeconds,
+      ),
+    );
+    await prefs.set<int>(
+      optionSyncServerRoundIntervalMinutes,
+      roundIntervalMinutes.clamp(
+        SyncCollectorConfig.minAllowedRoundIntervalMinutes,
+        SyncCollectorConfig.maxAllowedRoundIntervalMinutes,
+      ),
+    );
+    await prefs.set<int>(optionSyncServerQuietStartHour, quietStartHour.clamp(0, 23));
+    await prefs.set<int>(optionSyncServerQuietEndHour, quietEndHour.clamp(0, 23));
+    await prefs.set<String>(optionSyncServerQuietMode, quietSetting.name);
+    await prefs.set<int>(optionSyncServerRetentionDays, retentionDays.clamp(1, 365));
+    await prefs.set<bool>(optionSyncServerAutoStart, autoStart);
+    await prefs.set<bool>(optionSyncServerRelayEnabled, relayEnabled);
+    await prefs.set<String>(optionSyncServerRelayUrl, relayUrl.trim());
+    await foregroundService.setAutoStart(autoStart);
+    reloadSettings();
+    if (state.serverRunning) {
+      await restartServer();
+    }
+  }
+
+  /// Generates and stores a fresh 32-byte hex Bearer token for the collector server.
+  Future<String> regenerateServerToken() async {
+    final token = generateSyncToken();
+    await prefs.set<String>(optionSyncServerToken, token);
+    reloadSettings();
+    if (state.serverRunning) {
+      await restartServer();
+    }
+    return token;
+  }
+
+  /// Saves client connection settings to [prefs] and rebuilds [SyncClient].
+  Future<void> saveClientSettings({
+    required String lanUrl,
+    required String remoteUrl,
+    required String token,
+    required bool autoSync,
+    required bool preferProxy,
+  }) async {
+    await prefs.set<String>(optionSyncClientLanUrl, normalizeSyncBaseUrl(lanUrl));
+    await prefs.set<String>(optionSyncClientRemoteUrl, normalizeSyncBaseUrl(remoteUrl));
+    await prefs.set<String>(optionSyncClientToken, token.trim());
+    await prefs.set<bool>(optionSyncClientAutoSync, autoSync);
+    await prefs.set<bool>(optionSyncClientPreferProxy, preferProxy);
+    reloadSettings();
+  }
+
+  /// Imports a JSON or Base64 pairing bundle into client settings and switches to client mode.
+  Future<SyncPairingPayload> importPairingPayload(String raw) async {
+    final parsed = SyncPairingPayload.parse(raw);
+    await prefs.set<String>(optionSyncClientLanUrl, parsed.lanUrl);
+    await prefs.set<String>(optionSyncClientRemoteUrl, parsed.remoteUrl);
+    await prefs.set<String>(optionSyncClientToken, parsed.token);
+    if (state.role != SyncRole.client) {
+      await setRole(SyncRole.client);
+    } else {
+      reloadSettings();
+    }
+    return parsed;
+  }
+
+  /// Builds the exportable pairing payload for the primary phone.
+  Future<SyncPairingPayload> buildPairingPayload() async {
+    var settings = reloadSettings();
+    if (settings.serverToken.isEmpty) {
+      await regenerateServerToken();
+      settings = reloadSettings();
+    }
+    final ips = await discoverLocalIpv4Addresses();
+    update(state.copyWith(lanAddresses: ips));
+    final lanUrl = ips.isEmpty ? '' : 'http://${ips.first}:${settings.serverPort}';
+    final remoteUrl = settings.relayEnabled && settings.relayUrl.isNotEmpty
+        ? deriveRemoteBaseUrlFromRelayUrl(settings.relayUrl)
+        : '';
+    return SyncPairingPayload(lanUrl: lanUrl, remoteUrl: remoteUrl, token: settings.serverToken);
+  }
+
+  /// Starts HTTP server, collector loop, optional WS relay tunnel, and Android foreground service.
+  Future<void> startServer() async {
+    if (state.serverRunning || state.serverBusy) return;
+    update(state.copyWith(serverBusy: true));
+    try {
+      var settings = SyncSettingsData.fromPrefs(prefs);
+      if (settings.serverToken.isEmpty) {
+        await prefs.set<String>(optionSyncServerToken, generateSyncToken());
+        settings = SyncSettingsData.fromPrefs(prefs);
+      }
+      final retention = SyncRetentionPolicy(maxAge: Duration(days: settings.retentionDays));
+      final collector = SyncCollectorService.live(
+        archive: archive,
+        config: settings.toCollectorConfig(),
+        retentionPolicy: retention,
+        onStatusChanged: _onCollectorStatus,
+      );
+      _collector = collector;
+
+      final router = SyncApiRouter(
+        bearerToken: settings.serverToken,
+        archive: archive,
+        configBackend: configBackend,
+        appVersion: appVersion,
+        statusProvider: () => _collector?.status ?? const SyncCollectorStatus(),
+        tunnelStatusProvider: () =>
+            _tunnel?.toStatusJson() ?? const {'state': 'disconnected', 'connected': false},
+      );
+
+      final server = SyncHttpServer(router: router, port: settings.serverPort);
+      await server.start();
+      _httpServer = server;
+
+      if (settings.relayEnabled && settings.relayUrl.isNotEmpty) {
+        final uri = Uri.tryParse(settings.relayUrl);
+        if (uri != null && (uri.scheme == 'ws' || uri.scheme == 'wss')) {
+          final tunnel = SyncRelayTunnelClient(
+            relayUri: uri,
+            relayToken: settings.serverToken,
+            router: router,
+            onStateChanged: _onTunnelState,
+          );
+          _tunnel = tunnel;
+          unawaited(tunnel.start());
+        }
+      }
+
+      await foregroundService.startService(
+        title: 'QuaX Mod Sync Collector',
+        text: _formatNotificationText(collector.status, _tunnel?.state ?? SyncTunnelState.disconnected),
+        autoStart: settings.serverAutoStart,
+      );
+      unawaited(collector.start());
+
+      update(
+        state.copyWith(
+          settings: settings,
+          serverRunning: true,
+          serverBusy: false,
+          collectorStatus: collector.status,
+          tunnelState: _tunnel?.state ?? SyncTunnelState.disconnected,
+          clearTunnelError: true,
+        ),
+      );
+      await refreshServerDiagnostics();
+    } catch (error, stackTrace) {
+      _log.severe('Failed to start sync server', error, stackTrace);
+      await stopServer();
+      rethrow;
+    } finally {
+      if (!_destroyed && state.serverBusy) {
+        update(state.copyWith(serverBusy: false));
+      }
+    }
+  }
+
+  /// Gracefully stops collector, HTTP server, WS relay tunnel, and Android foreground service.
+  Future<void> stopServer() async {
+    final collector = _collector;
+    _collector = null;
+    final tunnel = _tunnel;
+    _tunnel = null;
+    final server = _httpServer;
+    _httpServer = null;
+
+    if (collector != null) await collector.stop();
+    if (tunnel != null) await tunnel.stop();
+    if (server != null) await server.stop();
+    await foregroundService.stopService();
+
+    if (!_destroyed) {
+      update(
+        state.copyWith(
+          serverRunning: false,
+          serverBusy: false,
+          tunnelState: SyncTunnelState.stopped,
+          clearTunnelError: true,
+        ),
+      );
+    }
+  }
+
+  Future<void> restartServer() async {
+    await stopServer();
+    if (state.role == SyncRole.server) {
+      await startServer();
+    }
+  }
+
+  /// Runs a single serial collector pass immediately under a temporary WakeLock.
+  Future<void> collectNow() async {
+    final collector = _collector;
+    if (collector == null) return;
+    await foregroundService.acquireWakeLock();
+    try {
+      await collector.runSingleRound();
+    } finally {
+      await foregroundService.releaseWakeLock();
+      await refreshServerDiagnostics();
+    }
+  }
+
+  /// Clears a tripped circuit breaker and restarts collection if in server mode.
+  Future<void> resetCircuitBreaker() async {
+    final collector = _collector;
+    if (collector != null) {
+      collector.resetCircuitBreaker();
+      if (!collector.isRunning && state.serverRunning) {
+        unawaited(collector.start());
+      }
+      _onCollectorStatus(collector.status);
+    } else if (state.role == SyncRole.server) {
+      await startServer();
+    }
+  }
+
+  Future<void> refreshServerDiagnostics() async {
+    final ips = await discoverLocalIpv4Addresses();
+    final stats = await archive.stats();
+    final ignoring = await foregroundService.isIgnoringBatteryOptimizations();
+    if (_destroyed) return;
+    update(
+      state.copyWith(
+        lanAddresses: ips,
+        totalRows: stats.totalRows,
+        collectedToday: stats.collectedToday,
+        chunkCount: stats.chunkCount,
+        gapCount: stats.gapCount,
+        ignoringBatteryOptimizations: ignoring,
+      ),
+    );
+  }
+
+  Future<void> requestIgnoreBatteryOptimizations() async {
+    await foregroundService.requestIgnoreBatteryOptimizations();
+    final ignoring = await foregroundService.isIgnoringBatteryOptimizations();
+    if (!_destroyed) {
+      update(state.copyWith(ignoringBatteryOptimizations: ignoring));
+    }
+  }
+
+  /// Tests client connectivity, forcing a fresh LAN probe first so returning home restores LAN routing.
+  Future<SyncClientStatus> testConnection() async {
+    final client = _requireClient();
+    final status = await client.getStatus(forceReprobeLan: true);
+    update(
+      state.copyWith(
+        lastServerStatus: status,
+        lastSyncRoute: status.route,
+        clearLastSyncError: true,
+        serverAlertCode: status.alertCode,
+        serverAlertMessage: status.alertMessage,
+        clearServerAlert: status.alertCode == null,
+      ),
+    );
+    return status;
+  }
+
+  /// Runs an incremental pull from the collector server and persists `lastSyncedSeq` after all pages commit.
+  Future<SyncRunResult?> syncNow({bool respectThrottle = false}) {
+    final existing = _activeSync;
+    if (existing != null) return existing;
+    if (state.role != SyncRole.client) return Future.value(null);
+    final client = _client;
+    if (client == null || !client.isConfigured) return Future.value(null);
+    if (respectThrottle && state.lastSyncAt != null) {
+      if (_now().difference(state.lastSyncAt!) < autoSyncThrottle) {
+        return Future.value(null);
+      }
+    }
+
+    final future = _executeSync(client);
+    _activeSync = future;
+    future.whenComplete(() {
+      if (identical(_activeSync, future)) _activeSync = null;
+    });
+    return future;
+  }
+
+  Future<SyncRunResult?> _executeSync(SyncClient client) async {
+    update(state.copyWith(syncing: true, clearLastSyncError: true));
+    try {
+      final sinceSeq = prefs.get<int>(optionSyncClientLastSeq) ?? 0;
+      final result = await client.syncAll(
+        feedCache: feedCache,
+        sinceSeq: sinceSeq,
+        persistLastSeq: (nextSeq) async {
+          await prefs.set<int>(optionSyncClientLastSeq, nextSeq);
+        },
+      );
+      final updatedSettings = SyncSettingsData.fromPrefs(prefs);
+      update(
+        state.copyWith(
+          syncing: false,
+          settings: updatedSettings,
+          lastSyncAt: _now(),
+          lastSyncAdded: result.addedPosts,
+          lastSyncRoute: result.route,
+          lastSyncTruncated: result.truncated,
+          lastSyncGaps: result.gaps.length,
+          clearLastSyncError: true,
+        ),
+      );
+      _syncCompleted.add(result);
+      unawaited(_refreshServerAlertQuietly(client));
+      return result;
+    } catch (error) {
+      if (!_destroyed) {
+        update(state.copyWith(syncing: false, lastSyncError: error.toString()));
+      }
+      return null;
+    }
+  }
+
+  Future<void> _refreshServerAlertQuietly(SyncClient client) async {
+    try {
+      final status = await client.getStatus();
+      if (_destroyed) return;
+      update(
+        state.copyWith(
+          lastServerStatus: status,
+          serverAlertCode: status.alertCode,
+          serverAlertMessage: status.alertMessage,
+          clearServerAlert: status.alertCode == null,
+        ),
+      );
+    } catch (_) {
+      // Non-fatal: sync data already succeeded.
+    }
+  }
+
+  /// Pulls non-sensitive subscriptions/groups/muted-repost config from the collector server.
+  Future<void> pullConfig() async {
+    final client = _requireClient();
+    update(state.copyWith(configBusy: true, clearLastSyncError: true));
+    try {
+      final payload = await client.getConfig();
+      await configBackend.writeConfig(payload);
+      await onConfigPulled?.call();
+      await feedCache.purgeOrphans();
+    } catch (error) {
+      if (!_destroyed) update(state.copyWith(lastSyncError: error.toString()));
+      rethrow;
+    } finally {
+      if (!_destroyed) update(state.copyWith(configBusy: false));
+    }
+  }
+
+  /// Pushes non-sensitive subscriptions/groups/muted-repost config to the collector server.
+  Future<void> pushConfig() async {
+    final client = _requireClient();
+    update(state.copyWith(configBusy: true, clearLastSyncError: true));
+    try {
+      final payload = await configBackend.readConfig();
+      validateSyncConfigPayload(payload);
+      final route = await client.putConfig(payload);
+      if (!_destroyed) update(state.copyWith(lastSyncRoute: route));
+    } catch (error) {
+      if (!_destroyed) update(state.copyWith(lastSyncError: error.toString()));
+      rethrow;
+    } finally {
+      if (!_destroyed) update(state.copyWith(configBusy: false));
+    }
+  }
+
+  Future<TweetStatus> proxyGetTweet(String id, {String? cursor}) =>
+      _requireClient().getTweet(id, cursor: cursor);
+
+  Future<Profile> proxyGetProfileByScreenName(String screenName) =>
+      _requireClient().getProfileByScreenName(screenName);
+
+  Future<TweetStatus> proxyGetProfileTweets(
+    String userId, {
+    required bool includeReplies,
+    String? cursor,
+  }) => _requireClient().getProfileTweets(userId, includeReplies: includeReplies, cursor: cursor);
+
+  Future<TweetStatus> proxySearchTweets(String query, {String? cursor, int limit = 20}) =>
+      _requireClient().searchTweets(query, cursor: cursor, limit: limit);
+
+  SyncClient _requireClient() {
+    final client = _client;
+    if (client == null || !client.isConfigured) {
+      throw const SyncException('Sync server URL or token is not configured', errorCode: 'missing_config');
+    }
+    return client;
+  }
+
+  void _rebuildClient(SyncSettingsData settings) {
+    _client = settings.hasClientConfig ? _clientFactory(settings) : null;
+  }
+
+  void _onCollectorStatus(SyncCollectorStatus status) {
+    if (_destroyed) return;
+    update(
+      state.copyWith(
+        collectorStatus: status,
+        collectedToday: status.collectedToday,
+        gapCount: status.gapCount,
+      ),
+    );
+    unawaited(
+      foregroundService.updateNotification(
+        title: status.alertCode != null ? 'QuaX Mod Sync Alert' : 'QuaX Mod Sync Collector',
+        text: _formatNotificationText(status, state.tunnelState),
+      ),
+    );
+  }
+
+  void _onTunnelState(SyncTunnelState next, String? error) {
+    if (_destroyed) return;
+    update(
+      state.copyWith(
+        tunnelState: next,
+        tunnelError: error,
+        clearTunnelError: error == null,
+      ),
+    );
+    unawaited(
+      foregroundService.updateNotification(
+        title: state.collectorStatus.alertCode != null ? 'QuaX Mod Sync Alert' : 'QuaX Mod Sync Collector',
+        text: _formatNotificationText(state.collectorStatus, next),
+      ),
+    );
+  }
+
+  String _formatNotificationText(SyncCollectorStatus status, SyncTunnelState tunnelState) {
+    if (status.alertCode != null) {
+      return 'Alert: ${status.alertCode} • Today: ${status.collectedToday}';
+    }
+    final phase = switch (status.phase) {
+      SyncCollectorPhase.running => 'Collecting',
+      SyncCollectorPhase.sleeping => 'Idle',
+      SyncCollectorPhase.rateLimited => 'Rate limited',
+      SyncCollectorPhase.pausedQuietHours => 'Quiet hours',
+      SyncCollectorPhase.circuitBroken => 'Circuit broken',
+      SyncCollectorPhase.stopped => 'Stopped',
+      SyncCollectorPhase.idle => 'Ready',
+    };
+    final lastPoll = status.lastPollAt;
+    final pollLabel = lastPoll == null
+        ? 'never'
+        : '${lastPoll.hour.toString().padLeft(2, '0')}:${lastPoll.minute.toString().padLeft(2, '0')}';
+    final tunnelLabel = switch (tunnelState) {
+      SyncTunnelState.connected => 'Tunnel ON',
+      SyncTunnelState.connecting || SyncTunnelState.reconnecting => 'Tunnel connecting',
+      SyncTunnelState.disconnected || SyncTunnelState.stopped => 'LAN only',
+    };
+    return '$phase • Today: ${status.collectedToday} • Last: $pollLabel • $tunnelLabel';
+  }
+
+  @override
+  Future<void> destroy() async {
+    _destroyed = true;
+    await stopServer();
+    await _syncCompleted.close();
+    await super.destroy();
+  }
+}

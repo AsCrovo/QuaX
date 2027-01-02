@@ -13,13 +13,19 @@ class Profile {
 }
 
 class ProfileModel extends Store<Profile> {
-  ProfileModel() : super(Profile(UserWithExtra(), []));
+  final Future<Profile> Function(String id)? loadById;
+  final Future<Profile> Function(String screenName)? loadByScreenName;
+
+  ProfileModel({
+    this.loadById,
+    this.loadByScreenName,
+  }) : super(Profile(UserWithExtra(), []));
 
   Future<void> loadProfileById(String id) async {
-    await execute(() async => await Twitter.getProfileById(id));
+    await execute(() async => await (loadById ?? Twitter.getProfileById)(id));
   }
 
   Future<void> loadProfileByScreenName(String screenName) async {
-    await execute(() async => await Twitter.getProfileByScreenName(screenName));
+    await execute(() async => await (loadByScreenName ?? Twitter.getProfileByScreenName)(screenName));
   }
 }

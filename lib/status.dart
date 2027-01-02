@@ -1,7 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:quax/client/client.dart';
+import 'package:quax/sync/sync_controller.dart';
 import 'package:quax/tweet/_media.dart';
 import 'package:quax/tweet/conversation.dart';
+import 'package:quax/tweet/date_filter_widgets.dart';
 import 'package:quax/tweet/tweet_card_style.dart';
 import 'package:quax/tweet/tweet_context_scope.dart';
 import 'package:quax/tweet/tweet_skeleton.dart';
@@ -155,7 +157,10 @@ class _StatusScreenState extends State<_StatusScreen> {
   }
 
   Future<CursorPage<String, TweetChain>> _fetchPage(String? cursor) async {
-    var result = await Twitter.getTweet(widget.id, cursor: cursor);
+    final sync = readOptionalProvider<SyncController?>(context);
+    final result = (sync != null && sync.shouldUseProxy)
+        ? await sync.proxyGetTweet(widget.id, cursor: cursor)
+        : await Twitter.getTweet(widget.id, cursor: cursor);
 
     // Cursor didn't advance on a later page -> nothing new, drop the page.
     if (cursor != null && result.cursorBottom == cursor) {

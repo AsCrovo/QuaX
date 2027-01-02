@@ -21,6 +21,8 @@ import 'package:quax/group/shown_feed_model.dart';
 import 'package:quax/group/unrelated_tweets_warning.dart';
 import 'package:quax/release_notes/release_notes_banner.dart';
 import 'package:quax/release_notes/release_notes_model.dart';
+import 'package:quax/sync/sync_client.dart';
+import 'package:quax/sync/sync_controller.dart';
 import 'package:quax/tweet/conversation.dart';
 import 'package:quax/tweet/date_filter.dart';
 import 'package:quax/tweet/date_filter_widgets.dart';
@@ -81,6 +83,9 @@ class _FeedTweetListState extends State<FeedTweetList> {
   FeedRefreshController? _refreshController;
   FeedScrollController? _scrollController;
   DateJumpController? _dateJumpController;
+  SyncController? _syncController;
+  StreamSubscription<SyncRunResult>? _syncSub;
+  bool _manualSyncInFlight = false;
 
   /// Index of the post laid out first, the newer ones above it built only once scrolled to.
   int _anchor = 0;
@@ -116,11 +121,21 @@ class _FeedTweetListState extends State<FeedTweetList> {
         ?..register(_jumpToDate)
         ..registerSheetOpener(_openDateSheet);
     }
+    final syncController = readOptionalProvider<SyncController?>(context);
+    if (!identical(syncController, _syncController)) {
+      _syncSub?.cancel();
+      _syncController = syncController;
+      _syncSub = syncController?.syncCompleted.listen((_) {
+        if (!mounted || _manualSyncInFlight || !syncController.isClientMode) return;
+        unawaited(_applySyncedUpdate());
+      });
+    }
   }
 
   @override
   void dispose() {
     _cancelToken?.cancel();
+    _syncSub?.cancel();
     _refreshController?.unregister(_showRefresh);
     _scrollController?.unregister(_scrollListToTop);
     _dateJumpController?.unregister(_jumpToDate);
@@ -271,9 +286,14 @@ class _FeedTweetListState extends State<FeedTweetList> {
     return result;
   }
 
-  /// Refreshes the feed: either all chunks serially with a non-blocking progress banner (when enabled for multi-chunk
-  /// feeds) or a single prioritized chunk, preserving the reading position when enabled and scrolled down.
+  /// Refreshes the feed: in sync-client mode pulls strictly from the collector server (zero direct X requests);
+  /// otherwise refreshes all chunks serially or a single prioritized chunk, preserving reading position when enabled.
   Future<void> _pull() async {
+    final sync = _syncController;
+    if (sync != null && sync.isClientMode) {
+      await _pullFromSync(sync);
+      return;
+    }
     if (_fullRefreshProgress?.isRunning == true) {
       _showSnackBar(L10n.of(context).refresh_all_chunks_already_running);
       return;
@@ -286,6 +306,77 @@ class _FeedTweetListState extends State<FeedTweetList> {
       return;
     }
     _startFullRefresh(refreshModel, hashes);
+  }
+
+  Future<void> _applySyncedUpdate() async {
+    final keepScroll = readKeepScrollOnRefresh(PrefService.of(context, listen: false));
+    final shouldPreserve =
+        keepScroll &&
+        widget.model.state.selectedDate == null &&
+        widget.model.state.feed.shown.isNotEmpty &&
+        !_wasAtTop();
+    final snapshot = shouldPreserve ? _captureAnchorSnapshot() : null;
+    final rebuilt = await _rebuildFromCache(preservePosition: shouldPreserve);
+    if (!mounted) return;
+    if (shouldPreserve) {
+      if (rebuilt.fellBackToLatest) {
+        if (_newPostsTracker.count > 0) setState(_newPostsTracker.clear);
+        await _jumpToTop();
+        if (!mounted) return;
+        _showFallbackHint();
+      } else {
+        _applyPreservedAnchor(snapshot, keepScroll: keepScroll);
+      }
+    }
+  }
+
+  Future<void> _pullFromSync(SyncController sync) async {
+    final l10n = L10n.of(context);
+    final keepScroll = readKeepScrollOnRefresh(PrefService.of(context, listen: false));
+    final shouldPreserve =
+        keepScroll &&
+        widget.model.state.selectedDate == null &&
+        widget.model.state.feed.shown.isNotEmpty &&
+        !_wasAtTop();
+    final snapshot = shouldPreserve ? _captureAnchorSnapshot() : null;
+    _manualSyncInFlight = true;
+    SyncRunResult? result;
+    try {
+      result = await sync.syncNow(respectThrottle: false);
+    } finally {
+      _manualSyncInFlight = false;
+    }
+    if (!mounted) return;
+    if (result == null) {
+      final error = sync.state.lastSyncError;
+      _showSnackBar(error == null ? l10n.sync_missing_config_hint : l10n.sync_failed_with_error(error));
+      return;
+    }
+    final rebuilt = await _rebuildFromCache(preservePosition: shouldPreserve);
+    if (!mounted) return;
+    if (shouldPreserve) {
+      if (rebuilt.fellBackToLatest) {
+        if (_newPostsTracker.count > 0) setState(_newPostsTracker.clear);
+        await _jumpToTop();
+        if (!mounted) return;
+        _showFallbackHint();
+      } else {
+        _applyPreservedAnchor(snapshot, keepScroll: keepScroll);
+      }
+    } else {
+      if (_newPostsTracker.count > 0) setState(_newPostsTracker.clear);
+      await _jumpToTop();
+    }
+    if (!mounted) return;
+    if (result.truncated) {
+      _showSnackBar(l10n.sync_warning_truncated);
+    } else if (result.gaps.isNotEmpty) {
+      _showSnackBar(l10n.sync_warning_gaps(result.gaps.length));
+    } else if (result.addedPosts > 0) {
+      _showSnackBar(l10n.sync_result_added(result.addedPosts));
+    } else {
+      _showSnackBar(l10n.sync_up_to_date);
+    }
   }
 
   Future<void> _pullSingle(BackgroundRefreshModel? refreshModel, Set<String> hashes) async {
@@ -845,6 +936,13 @@ class _EmptyFeed extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final sync = readOptionalProvider<SyncController?>(context);
+    if (sync != null && sync.isClientMode) {
+      return ScopedBuilder<SyncController, SyncControllerState>(
+        store: sync,
+        onState: (context, syncState) => _syncContent(context, sync, syncState),
+      );
+    }
     final refresh = context.read<BackgroundRefreshModel?>();
     if (refresh == null) return _content(context, const BackgroundRefreshState());
     return ScopedBuilder<BackgroundRefreshModel, BackgroundRefreshState>(
@@ -852,6 +950,49 @@ class _EmptyFeed extends StatelessWidget {
       key: ValueKey(view.feed.hashes.join()),
       store: refresh,
       onState: (context, state) => _content(context, state),
+    );
+  }
+
+  Widget _syncContent(BuildContext context, SyncController sync, SyncControllerState syncState) {
+    final l10n = L10n.of(context);
+    final colors = Theme.of(context).colorScheme;
+    return CustomScrollView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      slivers: [
+        if (syncState.syncing)
+          const SliverFillRemaining(child: TweetsSkeletonPage())
+        else
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.sync_rounded, size: 44, color: colors.primary),
+                    const SizedBox(height: 12),
+                    Text(emptyMessage, textAlign: TextAlign.center),
+                    if (syncState.lastSyncError != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        syncState.lastSyncError!,
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(color: colors.error),
+                      ),
+                    ],
+                    const SizedBox(height: 16),
+                    FilledButton.tonalIcon(
+                      onPressed: () => unawaited(sync.syncNow()),
+                      icon: const Icon(Icons.sync),
+                      label: Text(l10n.sync_now),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+      ],
     );
   }
 

@@ -30,4 +30,26 @@ void main() {
     expect(await cache(), 2,
         reason: 'A failure must not be kept, otherwise one transient error breaks every request until a restart');
   });
+
+  test('Should recompute after TTL expires', () async {
+    var now = DateTime(2027, 1, 1, 0);
+    var calls = 0;
+    final cache = SuccessCache(() async => ++calls, ttl: const Duration(hours: 12), now: () => now);
+
+    expect(await cache(), 1, reason: 'First call computes initial value');
+    now = now.add(const Duration(hours: 11, minutes: 59));
+    expect(await cache(), 1, reason: 'Value within TTL must be reused');
+
+    now = now.add(const Duration(minutes: 2));
+    expect(await cache(), 2, reason: 'Value past TTL must be recomputed for long-running collectors');
+  });
+
+  test('Should recompute after explicit invalidate', () async {
+    var calls = 0;
+    final cache = SuccessCache(() async => ++calls, ttl: const Duration(hours: 12));
+
+    expect(await cache(), 1, reason: 'Initial call should cache value');
+    cache.invalidate();
+    expect(await cache(), 2, reason: 'Explicit invalidation must force recomputation on the next call');
+  });
 }

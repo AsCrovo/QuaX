@@ -11,6 +11,10 @@ import 'package:quax/settings/_media.dart';
 import 'package:quax/settings/_posts.dart';
 import 'package:quax/settings/_settings_block.dart';
 import 'package:quax/settings/_theme.dart';
+import 'package:quax/settings/sync_settings_screen.dart';
+import 'package:quax/sync/sync_config.dart';
+import 'package:quax/sync/sync_controller.dart';
+import 'package:quax/tweet/date_filter_widgets.dart';
 import 'package:quax/ui/app_theme.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
@@ -51,7 +55,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       body: ListView(
         padding: EdgeInsets.only(top: 8, bottom: 2 + MediaQuery.paddingOf(context).bottom),
         children: [
-          const SettingsBlock(children: [_AccountsRow()]),
+          const SettingsBlock(children: [_AccountsRow(), _SyncRow()]),
           SettingsBlock(
             children: [
               SettingsRow(
@@ -117,4 +121,27 @@ class _AccountsRow extends StatelessWidget {
       onTap: () => openAccountSettings(context),
     ),
   );
+}
+
+/// Opens Collector & Sync settings and shows the active role.
+class _SyncRow extends StatelessWidget {
+  const _SyncRow();
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    final sync = readOptionalProvider<SyncController?>(context);
+    final role = sync?.role ?? SyncRole.standalone;
+    final detail = switch (role) {
+      SyncRole.standalone => l10n.sync_role_standalone,
+      SyncRole.server => l10n.sync_role_server,
+      SyncRole.client => l10n.sync_role_client,
+    };
+    return SettingsRow(
+      icon: Icons.sync_rounded,
+      title: l10n.sync_settings_title,
+      detail: detail,
+      onTap: () => Navigator.push(context, MaterialPageRoute(builder: (context) => const SyncSettingsScreen())),
+    );
+  }
 }

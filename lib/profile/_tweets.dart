@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:quax/client/client.dart';
 import 'package:quax/generated/l10n.dart';
+import 'package:quax/sync/sync_controller.dart';
 import 'package:quax/tweet/date_filter.dart';
 import 'package:quax/tweet/date_filter_widgets.dart';
 import 'package:quax/tweet/day_browse_screen.dart';
@@ -93,16 +94,23 @@ class _ProfileTweetsState extends State<ProfileTweets> with AutomaticKeepAliveCl
   }
 
   Future<TweetPageResult> _loadPage(String? cursor) async {
-    final result = await Twitter.getTweets(
-      widget.user.idStr!,
-      widget.type,
-      widget.pinnedTweets,
-      cursor: cursor,
-      count: pageSize,
-      includeReplies: widget.includeReplies,
-      getTweetsCounter: getLoadTweetsCounter,
-      incrementTweetsCounter: incrementLoadTweetsCounter,
-    );
+    final sync = readOptionalProvider<SyncController?>(context);
+    final result = (sync != null && sync.shouldUseProxy)
+        ? await sync.proxyGetProfileTweets(
+            widget.user.idStr!,
+            includeReplies: widget.includeReplies,
+            cursor: cursor,
+          )
+        : await Twitter.getTweets(
+            widget.user.idStr!,
+            widget.type,
+            widget.pinnedTweets,
+            cursor: cursor,
+            count: pageSize,
+            includeReplies: widget.includeReplies,
+            getTweetsCounter: getLoadTweetsCounter,
+            incrementTweetsCounter: incrementLoadTweetsCounter,
+          );
 
     return (chains: result.chains, nextCursor: result.cursorBottom);
   }

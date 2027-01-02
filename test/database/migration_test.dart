@@ -229,4 +229,48 @@ void main() {
           reason: 'A chunk without a row has never been loaded, and goes first');
     });
   });
+
+  group('Version 36', () {
+    test('Should create sync archive and chunk state tables with dedup constraint', () async {
+      final database = await databaseAt(35);
+
+      await migrate(database, 35, 36);
+
+      await database.insert(tableSyncPostArchive, {
+        'chunk_hash': 'h1',
+        'chain_id': 'c1',
+        'newest_post_id': 'p1',
+        'newest_created_at': 1000,
+        'payload_json': '{}',
+        'collected_at': 2000,
+      });
+      await database.insert(
+        tableSyncPostArchive,
+        {
+          'chunk_hash': 'h1',
+          'chain_id': 'c1',
+          'newest_post_id': 'p1',
+          'newest_created_at': 1000,
+          'payload_json': '{}',
+          'collected_at': 3000,
+        },
+        conflictAlgorithm: ConflictAlgorithm.ignore,
+      );
+
+      final archiveRows = await database.query(tableSyncPostArchive);
+      expect(archiveRows, hasLength(1),
+          reason: 'Duplicate (chunk_hash, chain_id, newest_post_id) rows must be ignored');
+      expect(archiveRows.single['seq'], 1, reason: 'Archive seq must autoincrement from 1');
+
+      await database.insert(tableSyncChunkState, {
+        'chunk_hash': 'h1',
+        'last_polled_at': 2000,
+        'last_attempted_at': 2000,
+        'newest_post_id': 'p1',
+        'has_gap': 1,
+      });
+      final stateRows = await database.query(tableSyncChunkState);
+      expect(stateRows.single['has_gap'], 1, reason: 'Chunk gap state must persist across restarts');
+    });
+  });
 }

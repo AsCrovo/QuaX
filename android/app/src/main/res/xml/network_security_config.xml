@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Keep HTTPS strictly enforced across WebView/OkHttp/ExoPlayer.
+     Local LAN sync traffic runs through Dart dart:io HttpClient, which manages
+     its own BoringSSL/socket stack and can reach private LAN HTTP endpoints directly. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+</network-security-config>

@@ -5,8 +5,11 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.MediaCodecList
 import android.media.MediaScannerConnection
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import android.widget.Toast
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -14,6 +17,7 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     private val CHANNEL = "browser_resolver"
+    private val SYNC_SERVICE_CHANNEL = "com.ascrovo.quax/sync_service"
     private val sharedLinkRegex = Regex(
         "https?://(?:[\\w-]+\\.)*(?:x\\.com|twitter\\.com|t\\.co|fxtwitter\\.com|vxtwitter\\.com|fixupx\\.com)(?:[/?#]\\S*)?"
     )
@@ -77,6 +81,95 @@ class MainActivity : FlutterActivity() {
                         "heapLimitMb" to activityManager.memoryClass,
                         "maxHardwareDecoders" to maxHardwareDecoders("video/avc"),
                     ))
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SYNC_SERVICE_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "startService" -> {
+                        val title = call.argument<String>("title")
+                        val text = call.argument<String>("text")
+                        val autoStart = call.argument<Boolean>("autoStart") ?: true
+                        val intent = Intent(this, SyncForegroundService::class.java).apply {
+                            action = SyncForegroundService.ACTION_START
+                            putExtra(SyncForegroundService.EXTRA_TITLE, title)
+                            putExtra(SyncForegroundService.EXTRA_TEXT, text)
+                            putExtra(SyncForegroundService.EXTRA_AUTO_START, autoStart)
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            startForegroundService(intent)
+                        } else {
+                            startService(intent)
+                        }
+                        result.success(true)
+                    }
+
+                    "stopService" -> {
+                        val intent = Intent(this, SyncForegroundService::class.java).apply {
+                            action = SyncForegroundService.ACTION_STOP
+                        }
+                        startService(intent)
+                        result.success(null)
+                    }
+
+                    "updateNotification" -> {
+                        val intent = Intent(this, SyncForegroundService::class.java).apply {
+                            action = SyncForegroundService.ACTION_UPDATE_NOTIFICATION
+                            putExtra(SyncForegroundService.EXTRA_TITLE, call.argument<String>("title"))
+                            putExtra(SyncForegroundService.EXTRA_TEXT, call.argument<String>("text"))
+                        }
+                        startService(intent)
+                        result.success(null)
+                    }
+
+                    "acquireWakeLock" -> {
+                        val timeoutMs = (call.argument<Number>("timeoutMs")?.toLong()) ?: 300_000L
+                        val intent = Intent(this, SyncForegroundService::class.java).apply {
+                            action = SyncForegroundService.ACTION_ACQUIRE_WAKE_LOCK
+                            putExtra(SyncForegroundService.EXTRA_TIMEOUT_MS, timeoutMs)
+                        }
+                        startService(intent)
+                        result.success(null)
+                    }
+
+                    "releaseWakeLock" -> {
+                        val intent = Intent(this, SyncForegroundService::class.java).apply {
+                            action = SyncForegroundService.ACTION_RELEASE_WAKE_LOCK
+                        }
+                        startService(intent)
+                        result.success(null)
+                    }
+
+                    "isIgnoringBatteryOptimizations" -> {
+                        val ignoring = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            val pm = getSystemService(POWER_SERVICE) as PowerManager
+                            pm.isIgnoringBatteryOptimizations(packageName)
+                        } else {
+                            true
+                        }
+                        result.success(ignoring)
+                    }
+
+                    "requestIgnoreBatteryOptimizations" -> {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                data = Uri.parse("package:$packageName")
+                            }
+                            startActivity(intent)
+                        }
+                        result.success(null)
+                    }
+
+                    "isServiceRunning" -> result.success(SyncForegroundService.isRunning)
+
+                    "setAutoStart" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: false
+                        SyncForegroundService.saveAutoStart(this, enabled)
+                        result.success(null)
+                    }
+
+                    else -> result.notImplemented()
                 }
             }
     }
