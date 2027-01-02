@@ -81,11 +81,15 @@ class SyncChunkState {
 
   factory SyncChunkState.fromMap(Map<String, Object?> row) => SyncChunkState(
     chunkHash: row['chunk_hash'] as String,
-    lastPolledAt: _dateOf(row['last_polled_at'] as int?),
-    lastAttemptedAt: _dateOf(row['last_attempted_at'] as int?),
+    lastPolledAt: _dateOf((row['last_polled_at'] as num?)?.toInt()),
+    lastAttemptedAt: _dateOf((row['last_attempted_at'] as num?)?.toInt()),
     newestPostId: row['newest_post_id'] as String?,
     lastError: row['last_error'] as String?,
-    hasGap: (row['has_gap'] as int? ?? 0) != 0,
+    hasGap: switch (row['has_gap']) {
+      final bool flag => flag,
+      final num n => n != 0,
+      _ => false,
+    },
   );
 
   Map<String, dynamic> toJson() => {

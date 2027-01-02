@@ -384,7 +384,7 @@ void main() {
 
   test('Should hold lastSyncedSeq on unmatched chunk_hash and recover after aligning config hashes', () async {
     final db = await Repository.writable();
-    final sub = UserSubscription(
+    final alice = UserSubscription(
       id: 'u1',
       screenName: 'alice',
       name: 'Alice',
@@ -393,13 +393,23 @@ void main() {
       createdAt: DateTime(2026, 1, 1, 10, 0, 0),
       inFeed: true,
     );
-    await db.insert(tableSubscription, sub.toMap());
+    final bob = UserSubscription(
+      id: 'u2',
+      screenName: 'bob',
+      name: 'Bob',
+      profileImageUrlHttps: null,
+      verified: false,
+      createdAt: DateTime(2026, 2, 1, 10, 0, 0),
+      inFeed: true,
+    );
+    await db.insert(tableSubscription, alice.toMap());
+    await db.insert(tableSubscription, bob.toMap());
     final serverHash = feedChunksOf(
       SubscriptionGroupGet(
         id: '-1',
         name: 'All',
         icon: '',
-        subscriptions: [sub],
+        subscriptions: [alice, bob],
         includeReplies: true,
         includeRetweets: true,
       ),
@@ -419,7 +429,7 @@ void main() {
     await server.start();
     addTearDown(server.stop);
 
-    // Simulate client having a different chunk hash (before Pull config).
+    // Simulate client having reversed createdAt order (different chunk hash before Pull config).
     await db.update(
       tableSubscription,
       {'created_at': sqliteDateFormat.format(DateTime(2026, 6, 1, 10, 0, 0))},

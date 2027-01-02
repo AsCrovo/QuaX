@@ -565,7 +565,7 @@ class SyncController extends Store<SyncControllerState> {
         );
       }
       if (inserted > 0 && !_destroyed) {
-        unawaited(refreshServerDiagnostics());
+        await refreshServerDiagnostics();
       }
       return inserted;
     } catch (error, stackTrace) {
@@ -626,7 +626,7 @@ class SyncController extends Store<SyncControllerState> {
         }
       }
       if (totalInserted > 0 && !_destroyed) {
-        unawaited(refreshServerDiagnostics());
+        await refreshServerDiagnostics();
       }
       return totalInserted;
     } catch (error, stackTrace) {
@@ -668,8 +668,11 @@ class SyncController extends Store<SyncControllerState> {
   }
 
   Future<void> refreshServerDiagnostics() async {
+    if (_destroyed) return;
     final ips = await discoverLocalIpv4Addresses();
+    if (_destroyed) return;
     final stats = await archive.stats();
+    if (_destroyed) return;
     final ignoring = await foregroundService.isIgnoringBatteryOptimizations();
     if (_destroyed) return;
     final activeTunnel = _tunnel;
