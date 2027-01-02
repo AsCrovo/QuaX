@@ -327,12 +327,14 @@ class SyncBackfillService {
     }
 
     String? cursor;
+    final seenCursors = <String>{};
+    final unlimitedPages = task.isUnlimitedPagesPerDay;
     var pagesFetched = 0;
     var insertedCount = 0;
     var yieldedEarly = false;
 
     try {
-      while (pagesFetched < task.maxPagesPerDay) {
+      while (unlimitedPages || pagesFetched < task.maxPagesPerDay) {
         if (pagesFetched > 0) {
           final latest = await store.getTask(task.id);
           if (latest == null || !latest.status.isRunnable) {
@@ -374,7 +376,8 @@ class SyncBackfillService {
         }
 
         final bottom = page.cursorBottom;
-        final exhausted = page.chains.isEmpty || bottom == null || bottom.isEmpty || bottom == cursor;
+        final hasRepeatedCursor = bottom != null && bottom.isNotEmpty && !seenCursors.add(bottom);
+        final exhausted = page.chains.isEmpty || bottom == null || bottom.isEmpty || hasRepeatedCursor;
         final earlyStopped = shouldStopDaySearchPaging(page.chains, targetDay);
         cursor = bottom;
         if (exhausted || earlyStopped) break;

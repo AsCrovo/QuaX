@@ -1557,6 +1557,8 @@
       }
     }
   },
+  "sync_backfill_pages_unlimited": "Unlimited pages",
+  "@sync_backfill_pages_unlimited": {},
   "sync_backfill_pause": "Pause",
   "@sync_backfill_pause": {},
   "sync_backfill_progress_units": "{done}/{total} units",
@@ -1624,6 +1626,10 @@
   "@sync_backfill_task_created": {},
   "sync_backfill_title": "Backfill tasks",
   "@sync_backfill_title": {},
+  "sync_backfill_unlimited_pages_hint": "Pages until the entire day is fetched, still strictly serial with anti-rate-limit pacing.",
+  "@sync_backfill_unlimited_pages_hint": {},
+  "sync_backfill_unlimited_pages_label": "Unlimited pages per day",
+  "@sync_backfill_unlimited_pages_label": {},
   "sync_backfill_user_hint": "username",
   "@sync_backfill_user_hint": {},
   "sync_backfill_user_label": "Username",

@@ -211,5 +211,92 @@ void main() {
     expect(find.text('排队中'), findsOneWidget);
     expect(find.text('1/3 单元'), findsOneWidget);
     expect(find.text('已抓 12 条'), findsOneWidget);
+    expect(find.text('5 页/天'), findsOneWidget);
+  });
+
+  testWidgets('Should support unlimited pages toggle in dialog and render Unlimited pages badge', (tester) async {
+    tester.view
+      ..physicalSize = const Size(1080, 2400)
+      ..devicePixelRatio = 2.625;
+    addTearDown(tester.view.reset);
+
+    final controller = _makeServerController();
+
+    await pumpInApp(
+      tester,
+      Provider<SyncController>.value(
+        value: controller,
+        child: SyncBackfillScreen(
+          loadGroups: () async => const [],
+          loadLists: () async => const [],
+        ),
+      ),
+      prefs: syncPrefDefaults,
+    );
+
+    await tester.tap(find.byType(FloatingActionButton));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Unlimited pages per day'), findsOneWidget);
+    expect(find.text('Max pages per day'), findsOneWidget);
+
+    final switchTile = find.widgetWithText(SwitchListTile, 'Unlimited pages per day');
+    await tester.ensureVisible(switchTile);
+    await tester.tap(switchTile);
+    await tester.pumpAndSettle();
+
+    final pagesDropdown = tester.widget<DropdownButtonFormField<int>>(
+      find.byType(DropdownButtonFormField<int>).last,
+    );
+    expect(pagesDropdown.onChanged, isNull, reason: 'Numeric dropdown must be disabled when unlimited is on');
+
+    await tester.tap(find.text('Create task'));
+    await tester.pumpAndSettle();
+
+    expect((await controller.listBackfillTasks()).single.maxPagesPerDay, 0);
+    expect(find.text('Unlimited pages'), findsOneWidget);
+    expect(find.text('0p/day'), findsNothing);
+  });
+
+  testWidgets('Should render Chinese unlimited pages label when maxPagesPerDay is 0', (tester) async {
+    tester.view
+      ..physicalSize = const Size(1080, 2400)
+      ..devicePixelRatio = 2.625;
+    addTearDown(tester.view.reset);
+
+    final now = DateTime(2027, 1, 2, 12, 0);
+    final controller = _makeServerController(
+      initialTasks: [
+        SyncBackfillTask(
+          id: 'u-task-unlimited',
+          targetKind: BackfillTargetKind.allGroups,
+          targetId: '',
+          targetLabel: '全部分组',
+          startDay: '2027-01-01',
+          endDay: '2027-01-01',
+          maxPagesPerDay: 0,
+          status: BackfillTaskStatus.queued,
+          totalUnits: 1,
+          createdAt: now,
+          updatedAt: now,
+        ),
+      ],
+    );
+
+    await pumpInApp(
+      tester,
+      Provider<SyncController>.value(
+        value: controller,
+        child: SyncBackfillScreen(
+          loadGroups: () async => const [],
+          loadLists: () async => const [],
+        ),
+      ),
+      prefs: syncPrefDefaults,
+      locale: const Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hans'),
+    );
+
+    expect(find.text('不限页数'), findsOneWidget);
+    expect(find.text('0 页/天'), findsNothing);
   });
 }

@@ -374,6 +374,149 @@ void main() {
       expect((await store.getTask(task.id))!.status, BackfillTaskStatus.paused,
           reason: '401 must pause task until credentials are restored');
     });
+
+    test('Should page past 5 pages when maxPagesPerDay is 0, persist per page, and stop at day boundary', () async {
+      final now = DateTime(2027, 1, 5, 3, 0);
+      final archive = SyncArchiveStore(Repository.writable, now: () => now);
+      final store = SyncBackfillStore(Repository.writable, now: () => now);
+      final task = await store.createTask(
+        const SyncBackfillCreateRequest(
+          targetKind: BackfillTargetKind.user,
+          targetId: 'prolific',
+          startDay: '2027-01-01',
+          endDay: '2027-01-01',
+          scheduleMode: BackfillScheduleMode.immediate,
+          maxPagesPerDay: 0,
+        ),
+      );
+      expect(task.maxPagesPerDay, 0);
+      expect(task.isUnlimitedPagesPerDay, isTrue);
+
+      var pageNum = 0;
+      var persistedDuringFetch = 0;
+      final service = SyncBackfillService(
+        store: store,
+        archive: archive,
+        loadGroupChunks: (_) async => const [],
+        pickAccount: (_) async => _account(),
+        waitForSafePace: (_, _) async {},
+        now: () => now,
+        searchPage: (query, cursor, account) async {
+          pageNum++;
+          if (pageNum == 4) {
+            persistedDuringFetch = (await archive.queryChunkResults(task.syntheticChunkHash)).total;
+          }
+          if (pageNum <= 7) {
+            return TweetStatus(
+              chains: [_chain('p$pageNum', DateTime(2027, 1, 1, 20 - pageNum, 0))],
+              cursorBottom: 'c${pageNum + 1}',
+              cursorTop: null,
+            );
+          }
+          // Page 8 falls strictly before target local day 2027-01-01 -> early stop.
+          return TweetStatus(
+            chains: [_chain('old-day', DateTime(2026, 12, 31, 23, 59))],
+            cursorBottom: 'c9',
+            cursorTop: null,
+          );
+        },
+      );
+
+      final stepped = await service.runNextUnit(now: now, immediateOnly: true, isIdleGap: false);
+      expect(stepped, isTrue);
+      expect(pageNum, 8, reason: 'Unlimited mode must continue beyond 5 pages until hitting day boundary');
+      expect(persistedDuringFetch, 3,
+          reason: 'Each page must be flushed to sync_post_archive immediately before requesting the next page');
+
+      final done = (await store.getTask(task.id))!;
+      expect(done.status, BackfillTaskStatus.completed);
+      expect(done.collectedCount, 7);
+      expect((await archive.queryChunkResults(task.syntheticChunkHash)).total, 7);
+    });
+
+    test('Should stop unlimited paging on repeated cursor cycle (A -> B -> A)', () async {
+      final now = DateTime(2027, 1, 5, 3, 0);
+      final archive = SyncArchiveStore(Repository.writable, now: () => now);
+      final store = SyncBackfillStore(Repository.writable, now: () => now);
+      final task = await store.createTask(
+        const SyncBackfillCreateRequest(
+          targetKind: BackfillTargetKind.user,
+          targetId: 'loopy',
+          startDay: '2027-01-01',
+          endDay: '2027-01-01',
+          scheduleMode: BackfillScheduleMode.immediate,
+          maxPagesPerDay: 0,
+        ),
+      );
+
+      final cursorsToReturn = ['cA', 'cB', 'cA', 'cC'];
+      var pageNum = 0;
+      final service = SyncBackfillService(
+        store: store,
+        archive: archive,
+        loadGroupChunks: (_) async => const [],
+        pickAccount: (_) async => _account(),
+        waitForSafePace: (_, _) async {},
+        now: () => now,
+        searchPage: (query, cursor, account) async {
+          final nextCursor = cursorsToReturn[pageNum++];
+          return TweetStatus(
+            chains: [_chain('loop-$pageNum', DateTime(2027, 1, 1, 15, pageNum))],
+            cursorBottom: nextCursor,
+            cursorTop: null,
+          );
+        },
+      );
+
+      await service.runNextUnit(now: now, immediateOnly: true, isIdleGap: false);
+      expect(pageNum, 3, reason: 'seenCursors must stop paging immediately when an earlier cursor repeats');
+      final done = (await store.getTask(task.id))!;
+      expect(done.status, BackfillTaskStatus.completed);
+      expect(done.collectedCount, 3);
+    });
+
+    test('Should stop unlimited paging on empty page even with non-empty cursorBottom', () async {
+      final now = DateTime(2027, 1, 5, 3, 0);
+      final archive = SyncArchiveStore(Repository.writable, now: () => now);
+      final store = SyncBackfillStore(Repository.writable, now: () => now);
+      final task = await store.createTask(
+        const SyncBackfillCreateRequest(
+          targetKind: BackfillTargetKind.user,
+          targetId: 'emptyend',
+          startDay: '2027-01-01',
+          endDay: '2027-01-01',
+          scheduleMode: BackfillScheduleMode.immediate,
+          maxPagesPerDay: 0,
+        ),
+      );
+
+      var pageNum = 0;
+      final service = SyncBackfillService(
+        store: store,
+        archive: archive,
+        loadGroupChunks: (_) async => const [],
+        pickAccount: (_) async => _account(),
+        waitForSafePace: (_, _) async {},
+        now: () => now,
+        searchPage: (query, cursor, account) async {
+          pageNum++;
+          if (pageNum == 1) {
+            return TweetStatus(
+              chains: [_chain('only-one', DateTime(2027, 1, 1, 12, 0))],
+              cursorBottom: 'c2',
+              cursorTop: null,
+            );
+          }
+          return TweetStatus(chains: const [], cursorBottom: 'c3', cursorTop: null);
+        },
+      );
+
+      await service.runNextUnit(now: now, immediateOnly: true, isIdleGap: false);
+      expect(pageNum, 2, reason: 'Empty page must terminate unlimited paging even when a cursor is returned');
+      final done = (await store.getTask(task.id))!;
+      expect(done.status, BackfillTaskStatus.completed);
+      expect(done.collectedCount, 1);
+    });
   });
 
   group('SyncApiRouter /v1/backfill/* & SyncClient silent merge', () {
@@ -457,6 +600,91 @@ void main() {
       );
       expect(delResp.statusCode, HttpStatus.ok);
       expect((await archive.queryChunkResults(backfillTaskChunkHash(id))).total, 0);
+    });
+
+    test('Should accept max_pages_per_day=0, default omitted to 5, and reject negative values in API', () async {
+      const token = 'bf-limit-token';
+      final headers = {'authorization': 'Bearer $token'};
+      final archive = SyncArchiveStore(Repository.writable);
+      final store = SyncBackfillStore(Repository.writable);
+      final router = SyncApiRouter(
+        bearerToken: token,
+        archive: archive,
+        backfillStore: store,
+        configBackend: SqliteSyncConfigBackend(Repository.writable),
+      );
+
+      final unlimitedResp = await router.handle(
+        SyncHttpRequest(
+          method: 'POST',
+          path: '/v1/backfill/tasks',
+          headers: headers,
+          bodyBytes: utf8.encode(
+            jsonEncode({
+              'target_kind': 'user',
+              'target_id': 'alice',
+              'start_day': '2027-01-01',
+              'end_day': '2027-01-01',
+              'max_pages_per_day': 0,
+            }),
+          ),
+        ),
+      );
+      expect(unlimitedResp.statusCode, HttpStatus.created);
+      final unlimitedTask =
+          (jsonDecode(utf8.decode(unlimitedResp.bodyBytes)) as Map<String, dynamic>)['task'] as Map<String, dynamic>;
+      expect(unlimitedTask['max_pages_per_day'], 0, reason: '0 must be preserved as unlimited');
+
+      final defaultResp = await router.handle(
+        SyncHttpRequest(
+          method: 'POST',
+          path: '/v1/backfill/tasks',
+          headers: headers,
+          bodyBytes: utf8.encode(
+            jsonEncode({
+              'target_kind': 'user',
+              'target_id': 'bob',
+              'start_day': '2027-01-01',
+              'end_day': '2027-01-01',
+            }),
+          ),
+        ),
+      );
+      expect(defaultResp.statusCode, HttpStatus.created);
+      final defaultTask =
+          (jsonDecode(utf8.decode(defaultResp.bodyBytes)) as Map<String, dynamic>)['task'] as Map<String, dynamic>;
+      expect(defaultTask['max_pages_per_day'], 5, reason: 'Omitted max_pages_per_day must still default to 5');
+
+      final negativeResp = await router.handle(
+        SyncHttpRequest(
+          method: 'POST',
+          path: '/v1/backfill/tasks',
+          headers: headers,
+          bodyBytes: utf8.encode(
+            jsonEncode({
+              'target_kind': 'user',
+              'target_id': 'carol',
+              'start_day': '2027-01-01',
+              'end_day': '2027-01-01',
+              'max_pages_per_day': -1,
+            }),
+          ),
+        ),
+      );
+      expect(negativeResp.statusCode, HttpStatus.badRequest);
+      final errJson = jsonDecode(utf8.decode(negativeResp.bodyBytes)) as Map<String, dynamic>;
+      expect(errJson['error'], 'invalid_backfill_task');
+
+      expect(
+        () => const SyncBackfillCreateRequest(
+          targetKind: BackfillTargetKind.user,
+          targetId: 'dave',
+          startDay: '2027-01-01',
+          endDay: '2027-01-01',
+          maxPagesPerDay: -2,
+        ).validate(),
+        throwsA(isA<SyncBackfillValidationException>()),
+      );
     });
 
     test('Should silently merge is_backfill posts without NewPostsPill count or unmatched synthetic warning', () async {

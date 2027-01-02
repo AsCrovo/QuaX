@@ -80,8 +80,18 @@ class SyncBackfillTask {
   static const int defaultIdleStartHour = 1;
   static const int defaultIdleEndHour = 7;
   static const int defaultMaxPagesPerDay = 5;
+  static const int unlimitedMaxPagesPerDay = 0;
   static const int minAllowedPagesPerDay = 1;
   static const int maxAllowedPagesPerDay = 10;
+
+  /// Normalizes persisted or API-supplied `max_pages_per_day`:
+  /// `0` means unlimited, negative falls back to [defaultMaxPagesPerDay],
+  /// and positive values are clamped to `[minAllowedPagesPerDay, maxAllowedPagesPerDay]`.
+  static int normalizeMaxPagesPerDay(int value) {
+    if (value == unlimitedMaxPagesPerDay) return unlimitedMaxPagesPerDay;
+    if (value < unlimitedMaxPagesPerDay) return defaultMaxPagesPerDay;
+    return value.clamp(minAllowedPagesPerDay, maxAllowedPagesPerDay);
+  }
 
   final String id;
   final BackfillTargetKind targetKind;
@@ -129,6 +139,8 @@ class SyncBackfillTask {
 
   bool get isSyntheticTarget => targetKind.usesSyntheticArchive;
 
+  bool get isUnlimitedPagesPerDay => maxPagesPerDay == unlimitedMaxPagesPerDay;
+
   String get syntheticChunkHash => backfillTaskChunkHash(id);
 
   double get progress {
@@ -152,8 +164,7 @@ class SyncBackfillTask {
     scheduleMode: BackfillScheduleMode.fromWire(row['schedule_mode'] as String?),
     idleStartHour: ((row['idle_start_hour'] as num?)?.toInt() ?? defaultIdleStartHour).clamp(0, 23),
     idleEndHour: ((row['idle_end_hour'] as num?)?.toInt() ?? defaultIdleEndHour).clamp(0, 23),
-    maxPagesPerDay: ((row['max_pages_per_day'] as num?)?.toInt() ?? defaultMaxPagesPerDay)
-        .clamp(minAllowedPagesPerDay, maxAllowedPagesPerDay),
+    maxPagesPerDay: normalizeMaxPagesPerDay((row['max_pages_per_day'] as num?)?.toInt() ?? defaultMaxPagesPerDay),
     status: BackfillTaskStatus.fromWire(row['status'] as String?),
     totalUnits: max(0, (row['total_units'] as num?)?.toInt() ?? 0),
     completedUnits: max(0, (row['completed_units'] as num?)?.toInt() ?? 0),
@@ -347,7 +358,25 @@ class SyncBackfillCreateRequest {
     final scheduleMode = BackfillScheduleMode.fromWire(json['schedule_mode']?.toString());
     final idleStartHour = (json['idle_start_hour'] as num?)?.toInt() ?? SyncBackfillTask.defaultIdleStartHour;
     final idleEndHour = (json['idle_end_hour'] as num?)?.toInt() ?? SyncBackfillTask.defaultIdleEndHour;
-    final maxPagesPerDay = (json['max_pages_per_day'] as num?)?.toInt() ?? SyncBackfillTask.defaultMaxPagesPerDay;
+    final rawMaxPages = json['max_pages_per_day'];
+    final int maxPagesPerDay;
+    if (rawMaxPages == null) {
+      maxPagesPerDay = SyncBackfillTask.defaultMaxPagesPerDay;
+    } else if (rawMaxPages is num) {
+      if (rawMaxPages < 0) {
+        throw const SyncBackfillValidationException('max_pages_per_day must be >= 0 (0 means unlimited)');
+      }
+      maxPagesPerDay = SyncBackfillTask.normalizeMaxPagesPerDay(rawMaxPages.toInt());
+    } else {
+      final parsed = int.tryParse(rawMaxPages.toString().trim());
+      if (parsed == null) {
+        throw const SyncBackfillValidationException('Invalid max_pages_per_day (expected integer >= 0)');
+      }
+      if (parsed < 0) {
+        throw const SyncBackfillValidationException('max_pages_per_day must be >= 0 (0 means unlimited)');
+      }
+      maxPagesPerDay = SyncBackfillTask.normalizeMaxPagesPerDay(parsed);
+    }
 
     final req = SyncBackfillCreateRequest(
       targetKind: kind,
@@ -358,10 +387,7 @@ class SyncBackfillCreateRequest {
       scheduleMode: scheduleMode,
       idleStartHour: idleStartHour.clamp(0, 23),
       idleEndHour: idleEndHour.clamp(0, 23),
-      maxPagesPerDay: maxPagesPerDay.clamp(
-        SyncBackfillTask.minAllowedPagesPerDay,
-        SyncBackfillTask.maxAllowedPagesPerDay,
-      ),
+      maxPagesPerDay: maxPagesPerDay,
     );
     req.validate();
     return req;
@@ -384,6 +410,9 @@ class SyncBackfillCreateRequest {
     }
     if (scheduleMode == BackfillScheduleMode.idleWindow && idleStartHour == idleEndHour) {
       throw const SyncBackfillValidationException('idle_start_hour and idle_end_hour must differ');
+    }
+    if (maxPagesPerDay < 0) {
+      throw const SyncBackfillValidationException('max_pages_per_day must be >= 0 (0 means unlimited)');
     }
   }
 }
@@ -489,10 +518,7 @@ class SyncBackfillStore {
       scheduleMode: request.scheduleMode,
       idleStartHour: request.idleStartHour.clamp(0, 23),
       idleEndHour: request.idleEndHour.clamp(0, 23),
-      maxPagesPerDay: request.maxPagesPerDay.clamp(
-        SyncBackfillTask.minAllowedPagesPerDay,
-        SyncBackfillTask.maxAllowedPagesPerDay,
-      ),
+      maxPagesPerDay: SyncBackfillTask.normalizeMaxPagesPerDay(request.maxPagesPerDay),
       status: BackfillTaskStatus.queued,
       totalUnits: initialTotalUnits ?? dayCount,
       completedUnits: 0,

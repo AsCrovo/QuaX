@@ -128,7 +128,7 @@ class SyncApiRouter {
     required this.configBackend,
     SyncProxyBackend? proxyBackend,
     SyncProxyCache? proxyCache,
-    this.appVersion = '5.4.0',
+    this.appVersion = '5.4.1',
     this.basePathPrefix = '',
     DateTime Function()? now,
     this.statusProvider,

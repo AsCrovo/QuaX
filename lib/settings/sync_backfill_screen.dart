@@ -404,7 +404,12 @@ class _BackfillTaskCard extends StatelessWidget {
               _InfoChip(icon: Icons.label_outline, label: targetKindLabel),
               _InfoChip(icon: Icons.date_range_rounded, label: dateRangeText),
               _InfoChip(icon: Icons.schedule_rounded, label: modeLabel),
-              _InfoChip(icon: Icons.layers_outlined, label: l10n.sync_backfill_pages_short(task.maxPagesPerDay)),
+              _InfoChip(
+                icon: task.isUnlimitedPagesPerDay ? Icons.all_inclusive_rounded : Icons.layers_outlined,
+                label: task.isUnlimitedPagesPerDay
+                    ? l10n.sync_backfill_pages_unlimited
+                    : l10n.sync_backfill_pages_short(task.maxPagesPerDay),
+              ),
             ],
           ),
           const SizedBox(height: 12),
@@ -604,6 +609,7 @@ class _CreateBackfillDialogState extends State<_CreateBackfillDialog> {
   int _idleStartHour = SyncBackfillTask.defaultIdleStartHour;
   int _idleEndHour = SyncBackfillTask.defaultIdleEndHour;
   int _maxPagesPerDay = SyncBackfillTask.defaultMaxPagesPerDay;
+  bool _unlimitedPages = false;
   String? _validationError;
 
   @override
@@ -702,7 +708,7 @@ class _CreateBackfillDialogState extends State<_CreateBackfillDialog> {
       scheduleMode: _mode,
       idleStartHour: _idleStartHour,
       idleEndHour: _idleEndHour,
-      maxPagesPerDay: _maxPagesPerDay,
+      maxPagesPerDay: _unlimitedPages ? SyncBackfillTask.unlimitedMaxPagesPerDay : _maxPagesPerDay,
     );
     Navigator.pop(context, req);
   }
@@ -942,6 +948,18 @@ class _CreateBackfillDialogState extends State<_CreateBackfillDialog> {
                 ),
               ],
               const SizedBox(height: 12),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                title: Text(l10n.sync_backfill_unlimited_pages_label),
+                subtitle: Text(
+                  l10n.sync_backfill_unlimited_pages_hint,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant),
+                ),
+                value: _unlimitedPages,
+                onChanged: (enabled) => setState(() => _unlimitedPages = enabled),
+              ),
+              const SizedBox(height: 8),
               DropdownButtonFormField<int>(
                 initialValue: _maxPagesPerDay,
                 isExpanded: true,
@@ -949,14 +967,17 @@ class _CreateBackfillDialogState extends State<_CreateBackfillDialog> {
                   labelText: l10n.sync_backfill_max_pages_day,
                   border: const OutlineInputBorder(),
                   isDense: true,
+                  enabled: !_unlimitedPages,
                 ),
                 items: [
                   for (var p = SyncBackfillTask.minAllowedPagesPerDay; p <= SyncBackfillTask.maxAllowedPagesPerDay; p++)
                     DropdownMenuItem(value: p, child: Text('$p')),
                 ],
-                onChanged: (v) {
-                  if (v != null) setState(() => _maxPagesPerDay = v);
-                },
+                onChanged: _unlimitedPages
+                    ? null
+                    : (v) {
+                        if (v != null) setState(() => _maxPagesPerDay = v);
+                      },
               ),
               if (_validationError != null) ...[
                 const SizedBox(height: 10),

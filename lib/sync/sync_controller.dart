@@ -195,7 +195,7 @@ class SyncController extends Store<SyncControllerState> {
     this.onConfigPulled,
     this.loadLiveChunkHashes,
     bool Function()? hasLocalAccount,
-    this.appVersion = '5.4.0',
+    this.appVersion = '5.4.1',
     this.autoSyncThrottle = defaultAutoSyncThrottle,
     DateTime Function()? now,
     SyncClient Function(SyncSettingsData settings)? clientFactory,
