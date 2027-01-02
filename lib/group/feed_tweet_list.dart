@@ -52,6 +52,7 @@ class FeedTweetList extends StatefulWidget {
   final DateFilterStore? dateFilterStore;
   final DateJumpController? dateJumpController;
   final void Function(DateTime day)? onOpenRemoteDay;
+  final VoidCallback? onOpenBackfill;
   final bool showDaySeparators;
 
   const FeedTweetList({
@@ -63,6 +64,7 @@ class FeedTweetList extends StatefulWidget {
     this.dateFilterStore,
     this.dateJumpController,
     this.onOpenRemoteDay,
+    this.onOpenBackfill,
     this.showDaySeparators = true,
   });
 
@@ -125,9 +127,9 @@ class _FeedTweetListState extends State<FeedTweetList> {
     if (!identical(syncController, _syncController)) {
       _syncSub?.cancel();
       _syncController = syncController;
-      _syncSub = syncController?.syncCompleted.listen((_) {
+      _syncSub = syncController?.syncCompleted.listen((result) {
         if (!mounted || _manualSyncInFlight || !syncController.isClientMode) return;
-        unawaited(_applySyncedUpdate());
+        unawaited(_applySyncedUpdate(result));
       });
     }
   }
@@ -168,6 +170,7 @@ class _FeedTweetListState extends State<FeedTweetList> {
       availableDays: days,
       selectedDay: dateStore.selectedDay,
       canOpenRemote: widget.onOpenRemoteDay != null,
+      onOpenBackfill: widget.onOpenBackfill,
     );
     if (!mounted) return;
     if (result == null) return;
@@ -308,7 +311,7 @@ class _FeedTweetListState extends State<FeedTweetList> {
     _startFullRefresh(refreshModel, hashes);
   }
 
-  Future<void> _applySyncedUpdate() async {
+  Future<void> _applySyncedUpdate(SyncRunResult result) async {
     final keepScroll = readKeepScrollOnRefresh(PrefService.of(context, listen: false));
     final shouldPreserve =
         keepScroll &&
@@ -325,7 +328,12 @@ class _FeedTweetListState extends State<FeedTweetList> {
         if (!mounted) return;
         _showFallbackHint();
       } else {
-        _applyPreservedAnchor(snapshot, keepScroll: keepScroll);
+        _applyPreservedAnchor(
+          snapshot,
+          keepScroll: keepScroll,
+          excludedNewKeys: result.backfillPostKeys,
+          suppressNewPostsPill: result.addedRegularPosts == 0 && result.addedBackfillPosts > 0,
+        );
       }
     }
   }
@@ -361,7 +369,12 @@ class _FeedTweetListState extends State<FeedTweetList> {
         if (!mounted) return;
         _showFallbackHint();
       } else {
-        _applyPreservedAnchor(snapshot, keepScroll: keepScroll);
+        _applyPreservedAnchor(
+          snapshot,
+          keepScroll: keepScroll,
+          excludedNewKeys: result.backfillPostKeys,
+          suppressNewPostsPill: result.isBackfillOnly,
+        );
       }
     } else {
       if (_newPostsTracker.count > 0) setState(_newPostsTracker.clear);
@@ -374,8 +387,10 @@ class _FeedTweetListState extends State<FeedTweetList> {
       _showSnackBar(l10n.sync_warning_chunk_mismatch(result.unmatchedChunkHashes.length));
     } else if (result.gaps.isNotEmpty) {
       _showSnackBar(l10n.sync_warning_gaps(result.gaps.length));
-    } else if (result.addedPosts > 0) {
-      _showSnackBar(l10n.sync_result_added(result.addedPosts));
+    } else if (result.isBackfillOnly) {
+      _showSnackBar(l10n.sync_backfill_synced_count(result.addedBackfillPosts));
+    } else if (result.addedRegularPosts > 0) {
+      _showSnackBar(l10n.sync_result_added(result.addedRegularPosts));
     } else {
       _showSnackBar(l10n.sync_up_to_date);
     }
@@ -551,7 +566,12 @@ class _FeedTweetListState extends State<FeedTweetList> {
     );
   }
 
-  void _applyPreservedAnchor(ScrollAnchorSnapshot? snapshot, {required bool keepScroll}) {
+  void _applyPreservedAnchor(
+    ScrollAnchorSnapshot? snapshot, {
+    required bool keepScroll,
+    Set<String> excludedNewKeys = const {},
+    bool suppressNewPostsPill = false,
+  }) {
     final posts = widget.model.state.visiblePosts;
     if (posts.isEmpty) {
       _newPostsTracker.clear();
@@ -565,9 +585,12 @@ class _FeedTweetListState extends State<FeedTweetList> {
       posts: posts,
       snapshot: snapshot,
       keepScrollOnRefresh: keepScroll,
+      excludedNewKeys: excludedNewKeys,
     );
     final inner = _inner;
-    _newPostsTracker.recordRefresh(resolved, posts: posts);
+    if (!suppressNewPostsPill) {
+      _newPostsTracker.recordRefresh(resolved, posts: posts);
+    }
     setState(() {
       _anchor = resolved.index;
       _centerKey = UniqueKey();

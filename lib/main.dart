@@ -50,10 +50,12 @@ import 'package:quax/settings/_home.dart';
 import 'package:quax/settings/media_quality_migration.dart';
 import 'package:quax/settings/settings.dart';
 import 'package:quax/settings/settings_export_screen.dart';
+import 'package:quax/settings/sync_backfill_screen.dart';
 import 'package:quax/settings/sync_settings_screen.dart';
 import 'package:quax/status.dart';
 import 'package:quax/subscriptions/users_model.dart';
 import 'package:quax/sync/sync_archive_store.dart';
+import 'package:quax/sync/sync_backfill_store.dart';
 import 'package:quax/sync/sync_config.dart';
 import 'package:quax/sync/sync_config_service.dart';
 import 'package:quax/sync/sync_controller.dart';
@@ -335,6 +337,7 @@ Future<void> main() async {
       prefs: prefService,
       feedCache: feedCache,
       archive: SyncArchiveStore(Repository.writable),
+      backfillStore: SyncBackfillStore(Repository.writable),
       configBackend: SqliteSyncConfigBackend(Repository.writable, prefs: prefService),
       onConfigPulled: () async {
         await groupsModel.reloadGroups();
@@ -585,6 +588,7 @@ class _FritterAppState extends State<FritterApp> {
           routeSettingsExport: (context) => const SettingsExportScreen(),
           routeSettingsHome: (context) => const SettingsHomeFragment(),
           routeSettingsSync: (context) => const SyncSettingsScreen(),
+          routeSettingsSyncBackfill: (context) => const SyncBackfillScreen(),
           routeStatus: (context) => const StatusScreen(),
         },
         builder: (context, child) {

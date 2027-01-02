@@ -8,8 +8,10 @@ import 'package:quax/client/client.dart';
 import 'package:quax/group/feed_cache.dart';
 import 'package:quax/profile/profile_model.dart';
 import 'package:quax/sync/sync_archive_store.dart';
+import 'package:quax/sync/sync_backfill_store.dart';
 import 'package:quax/sync/sync_config.dart';
 import 'package:quax/sync/sync_config_service.dart';
+import 'package:quax/tweet/refresh_scroll_anchor.dart';
 import 'package:quax/user.dart';
 
 /// Active transport route chosen by [SyncClient].
@@ -126,11 +128,13 @@ class SyncClientEntry {
   final int seq;
   final String chunkHash;
   final TweetChain chain;
+  final bool isBackfill;
 
   const SyncClientEntry({
     required this.seq,
     required this.chunkHash,
     required this.chain,
+    this.isBackfill = false,
   });
 
   static SyncClientEntry? fromJson(Map<String, dynamic> json) {
@@ -139,7 +143,13 @@ class SyncClientEntry {
     final rawChain = json['chain'];
     if (seq == null || chunkHash.isEmpty || rawChain is! Map) return null;
     final chain = TweetChain.fromJson(Map<String, dynamic>.from(rawChain));
-    return SyncClientEntry(seq: seq, chunkHash: chunkHash, chain: chain);
+    final isBackfill = json['is_backfill'] == true || json['is_backfill'] == 1;
+    return SyncClientEntry(
+      seq: seq,
+      chunkHash: chunkHash,
+      chain: chain,
+      isBackfill: isBackfill,
+    );
   }
 }
 
@@ -213,6 +223,8 @@ class SyncClientPage {
 /// Summary returned after [SyncClient.syncAll] completes.
 class SyncRunResult {
   final int addedPosts;
+  final int addedBackfillPosts;
+  final Set<String> backfillPostKeys;
   final int fetchedItems;
   final int pagesFetched;
   final int lastSyncedSeq;
@@ -225,6 +237,8 @@ class SyncRunResult {
 
   const SyncRunResult({
     required this.addedPosts,
+    this.addedBackfillPosts = 0,
+    this.backfillPostKeys = const {},
     required this.fetchedItems,
     required this.pagesFetched,
     required this.lastSyncedSeq,
@@ -235,6 +249,10 @@ class SyncRunResult {
     this.unmatchedChunkHashes = const {},
     required this.route,
   });
+
+  int get addedRegularPosts => addedPosts > addedBackfillPosts ? addedPosts - addedBackfillPosts : 0;
+
+  bool get isBackfillOnly => addedPosts > 0 && addedRegularPosts == 0;
 }
 
 /// Raw HTTP result produced by the injectable transport.
@@ -361,8 +379,10 @@ class SyncClient {
     var pagesFetched = 0;
     var fetchedItems = 0;
     var matchedItems = 0;
+    var syntheticItems = 0;
     var unmatchedItems = 0;
     var addedPosts = 0;
+    var addedBackfillPosts = 0;
     var truncated = false;
     var didResetCursor = false;
     var latestSeq = cursor;
@@ -370,6 +390,7 @@ class SyncClient {
     final gapsByHash = <String, SyncChunkState>{};
     final statesByHash = <String, SyncChunkState>{};
     final unmatchedChunkHashes = <String>{};
+    final backfillPostKeys = <String>{};
     final liveHashes = feedCache.liveHashes;
     late SyncRouteInfo lastRoute;
 
@@ -411,18 +432,43 @@ class SyncClient {
 
       if (page.items.isNotEmpty) {
         fetchedItems += page.items.length;
-        final grouped = <String, List<TweetChain>>{};
+        final groupedRegular = <String, List<TweetChain>>{};
+        final groupedBackfill = <String, List<TweetChain>>{};
         for (final entry in page.items) {
-          grouped.putIfAbsent(entry.chunkHash, () => <TweetChain>[]).add(entry.chain);
-        }
-        for (final group in grouped.entries) {
-          if (liveHashes != null && !liveHashes.contains(group.key)) {
-            unmatchedChunkHashes.add(group.key);
-            unmatchedItems += group.value.length;
+          if (isBackfillSyntheticHash(entry.chunkHash)) {
+            // Standalone user/list backfill archives are viewed inside the task results screen,
+            // never merged into group feeds or flagged as unmatched chunk hashes.
+            syntheticItems++;
             continue;
           }
-          matchedItems += group.value.length;
-          addedPosts += await feedCache.mergeSyncedChains(group.key, group.value);
+          if (entry.isBackfill) {
+            groupedBackfill.putIfAbsent(entry.chunkHash, () => <TweetChain>[]).add(entry.chain);
+          } else {
+            groupedRegular.putIfAbsent(entry.chunkHash, () => <TweetChain>[]).add(entry.chain);
+          }
+        }
+        final allGroupHashes = {...groupedRegular.keys, ...groupedBackfill.keys};
+        for (final hash in allGroupHashes) {
+          final regular = groupedRegular[hash] ?? const <TweetChain>[];
+          final backfill = groupedBackfill[hash] ?? const <TweetChain>[];
+          if (liveHashes != null && !liveHashes.contains(hash)) {
+            unmatchedChunkHashes.add(hash);
+            unmatchedItems += regular.length + backfill.length;
+            continue;
+          }
+          if (backfill.isNotEmpty) {
+            matchedItems += backfill.length;
+            for (final chain in backfill) {
+              backfillPostKeys.addAll(chainIdentityKeys(chain));
+            }
+            final added = await feedCache.mergeSyncedChains(hash, backfill);
+            addedPosts += added;
+            addedBackfillPosts += added;
+          }
+          if (regular.isNotEmpty) {
+            matchedItems += regular.length;
+            addedPosts += await feedCache.mergeSyncedChains(hash, regular);
+          }
         }
       }
 
@@ -442,7 +488,7 @@ class SyncClient {
       await feedCache.recordSyncedRefreshed(chunkState.chunkHash, polledAt);
     }
 
-    final allUnmatched = matchedItems == 0 && unmatchedItems > 0;
+    final allUnmatched = matchedItems == 0 && syntheticItems == 0 && unmatchedItems > 0;
     final effectiveBase = didResetCursor ? 0 : sinceSeq;
     final finalSeq = allUnmatched
         ? sinceSeq
@@ -453,6 +499,8 @@ class SyncClient {
 
     return SyncRunResult(
       addedPosts: addedPosts,
+      addedBackfillPosts: addedBackfillPosts,
+      backfillPostKeys: Set.unmodifiable(backfillPostKeys),
       fetchedItems: fetchedItems,
       pagesFetched: pagesFetched,
       lastSyncedSeq: finalSeq,
@@ -463,6 +511,80 @@ class SyncClient {
       unmatchedChunkHashes: Set.unmodifiable(unmatchedChunkHashes),
       route: lastRoute,
     );
+  }
+
+  /// Lists all backfill tasks stored on the collector server.
+  Future<List<SyncBackfillTask>> listBackfillTasks() async {
+    final result = await _requestJson(method: 'GET', endpoint: '/v1/backfill/tasks');
+    final raw = result.json['tasks'];
+    if (raw is! List) return const [];
+    return [
+      for (final item in raw)
+        if (item is Map) SyncBackfillTask.fromJson(Map<String, dynamic>.from(item)),
+    ];
+  }
+
+  /// Creates a new backfill task on the collector server (never executes locally on client).
+  Future<SyncBackfillTask> createBackfillTask(SyncBackfillCreateRequest request) async {
+    request.validate();
+    final result = await _requestJson(
+      method: 'POST',
+      endpoint: '/v1/backfill/tasks',
+      bodyBytes: utf8.encode(jsonEncode(request.toJson())),
+    );
+    final raw = result.json['task'];
+    if (raw is! Map) {
+      throw const SyncException('Malformed backfill task payload');
+    }
+    return SyncBackfillTask.fromJson(Map<String, dynamic>.from(raw));
+  }
+
+  Future<SyncBackfillTask> pauseBackfillTask(String id) async {
+    final result = await _requestJson(
+      method: 'POST',
+      endpoint: '/v1/backfill/tasks/${Uri.encodeComponent(id)}/pause',
+    );
+    return SyncBackfillTask.fromJson(Map<String, dynamic>.from(result.json['task'] as Map));
+  }
+
+  Future<SyncBackfillTask> resumeBackfillTask(String id) async {
+    final result = await _requestJson(
+      method: 'POST',
+      endpoint: '/v1/backfill/tasks/${Uri.encodeComponent(id)}/resume',
+    );
+    return SyncBackfillTask.fromJson(Map<String, dynamic>.from(result.json['task'] as Map));
+  }
+
+  Future<SyncBackfillTask> cancelBackfillTask(String id) async {
+    final result = await _requestJson(
+      method: 'POST',
+      endpoint: '/v1/backfill/tasks/${Uri.encodeComponent(id)}/cancel',
+    );
+    return SyncBackfillTask.fromJson(Map<String, dynamic>.from(result.json['task'] as Map));
+  }
+
+  Future<void> deleteBackfillTask(String id) async {
+    await _requestJson(
+      method: 'DELETE',
+      endpoint: '/v1/backfill/tasks/${Uri.encodeComponent(id)}',
+    );
+  }
+
+  /// Fetches paginated offline results for a standalone user or list backfill task.
+  Future<SyncBackfillResultsPage> fetchBackfillResults(
+    String id, {
+    int limit = 200,
+    int offset = 0,
+  }) async {
+    final result = await _requestJson(
+      method: 'GET',
+      endpoint: '/v1/backfill/tasks/${Uri.encodeComponent(id)}/results',
+      queryParameters: {
+        'limit': '${limit.clamp(1, maxSyncPageLimit)}',
+        'offset': '${offset < 0 ? 0 : offset}',
+      },
+    );
+    return SyncBackfillResultsPage.fromJson(result.json);
   }
 
   /// Proxies a tweet conversation detail request through the collector.

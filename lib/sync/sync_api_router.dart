@@ -5,6 +5,7 @@ import 'package:quax/catcher/exceptions.dart';
 import 'package:quax/client/client.dart';
 import 'package:quax/profile/profile_model.dart';
 import 'package:quax/sync/sync_archive_store.dart';
+import 'package:quax/sync/sync_backfill_store.dart';
 import 'package:quax/sync/sync_config_service.dart';
 import 'package:quax/sync/sync_models.dart';
 
@@ -107,6 +108,7 @@ const int gzipThresholdBytes = 256;
 class SyncApiRouter {
   final String bearerToken;
   final SyncArchiveStore archive;
+  final SyncBackfillStore? backfillStore;
   final SyncConfigBackend configBackend;
   final SyncProxyBackend proxyBackend;
   final SyncProxyCache proxyCache;
@@ -116,18 +118,23 @@ class SyncApiRouter {
   final DateTime _startedAt;
   final SyncCollectorStatus Function()? statusProvider;
   final Map<String, dynamic> Function()? tunnelStatusProvider;
+  final Future<int> Function(SyncBackfillCreateRequest request)? estimateBackfillUnits;
+  final void Function(SyncBackfillTask task)? onBackfillTaskChanged;
 
   SyncApiRouter({
     required this.bearerToken,
     required this.archive,
+    this.backfillStore,
     required this.configBackend,
     SyncProxyBackend? proxyBackend,
     SyncProxyCache? proxyCache,
-    this.appVersion = '5.2.1',
+    this.appVersion = '5.4.0',
     this.basePathPrefix = '',
     DateTime Function()? now,
     this.statusProvider,
     this.tunnelStatusProvider,
+    this.estimateBackfillUnits,
+    this.onBackfillTaskChanged,
   }) : proxyBackend = proxyBackend ?? const TwitterSyncProxyBackend(),
        proxyCache = proxyCache ?? SyncProxyCache(now: now),
        _now = now ?? DateTime.now,
@@ -163,6 +170,9 @@ class SyncApiRouter {
 
     try {
       final method = request.method.toUpperCase();
+      if (normalizedPath == '/v1/backfill/tasks' || normalizedPath.startsWith('/v1/backfill/tasks/')) {
+        return await _routeBackfill(method, normalizedPath, request);
+      }
       return switch ((method, normalizedPath)) {
         ('GET', '/v1/status') => await _handleStatus(),
         ('GET', '/v1/config') => await _handleGetConfig(),
@@ -175,6 +185,11 @@ class SyncApiRouter {
         ('GET', '/v1/proxy/search') => await _handleProxySearch(request),
         _ => SyncHttpResponse.json({'error': 'not_found'}, statusCode: HttpStatus.notFound),
       };
+    } on SyncBackfillValidationException catch (error) {
+      return SyncHttpResponse.json(
+        {'error': 'invalid_backfill_task', 'message': error.message},
+        statusCode: HttpStatus.badRequest,
+      );
     } on SyncConfigValidationException catch (error) {
       return SyncHttpResponse.json(
         {'error': 'invalid_config', 'message': error.message},
@@ -216,6 +231,102 @@ class SyncApiRouter {
         statusCode: HttpStatus.internalServerError,
       );
     }
+  }
+
+  Future<SyncHttpResponse> _routeBackfill(String method, String path, SyncHttpRequest request) async {
+    final store = backfillStore;
+    if (store == null) {
+      return SyncHttpResponse.json(
+        {'error': 'backfill_unavailable'},
+        statusCode: HttpStatus.serviceUnavailable,
+      );
+    }
+    if (path == '/v1/backfill/tasks') {
+      if (method == 'GET') {
+        final tasks = await store.listTasks();
+        return SyncHttpResponse.json({'tasks': tasks.map((t) => t.toJson()).toList()});
+      }
+      if (method == 'POST') {
+        Map<String, dynamic> decoded;
+        try {
+          final raw = jsonDecode(utf8.decode(request.bodyBytes));
+          if (raw is! Map<String, dynamic>) {
+            return SyncHttpResponse.json(
+              {'error': 'invalid_json', 'message': 'Expected JSON object'},
+              statusCode: HttpStatus.badRequest,
+            );
+          }
+          decoded = raw;
+        } catch (_) {
+          return SyncHttpResponse.json({'error': 'invalid_json'}, statusCode: HttpStatus.badRequest);
+        }
+        final createReq = SyncBackfillCreateRequest.fromJson(decoded);
+        final estimated = await estimateBackfillUnits?.call(createReq);
+        final task = await store.createTask(createReq, initialTotalUnits: estimated);
+        onBackfillTaskChanged?.call(task);
+        return SyncHttpResponse.json({'task': task.toJson()}, statusCode: HttpStatus.created);
+      }
+      return SyncHttpResponse.json({'error': 'method_not_allowed'}, statusCode: HttpStatus.methodNotAllowed);
+    }
+
+    final suffix = path.substring('/v1/backfill/tasks/'.length);
+    final segments = suffix.split('/').where((s) => s.isNotEmpty).toList();
+    if (segments.isEmpty) {
+      return SyncHttpResponse.json({'error': 'not_found'}, statusCode: HttpStatus.notFound);
+    }
+    final id = Uri.decodeComponent(segments.first);
+    if (segments.length == 1 && method == 'DELETE') {
+      final deleted = await store.deleteTask(id);
+      if (!deleted) {
+        return SyncHttpResponse.json({'error': 'not_found'}, statusCode: HttpStatus.notFound);
+      }
+      return SyncHttpResponse.json({'ok': true, 'id': id});
+    }
+    if (segments.length == 2) {
+      final action = segments[1];
+      if (method == 'POST' && action == 'pause') {
+        final task = await store.pauseTask(id);
+        if (task == null) {
+          return SyncHttpResponse.json({'error': 'not_found'}, statusCode: HttpStatus.notFound);
+        }
+        onBackfillTaskChanged?.call(task);
+        return SyncHttpResponse.json({'task': task.toJson()});
+      }
+      if (method == 'POST' && action == 'resume') {
+        final task = await store.resumeTask(id);
+        if (task == null) {
+          return SyncHttpResponse.json({'error': 'not_found'}, statusCode: HttpStatus.notFound);
+        }
+        onBackfillTaskChanged?.call(task);
+        return SyncHttpResponse.json({'task': task.toJson()});
+      }
+      if (method == 'POST' && action == 'cancel') {
+        final task = await store.cancelTask(id);
+        if (task == null) {
+          return SyncHttpResponse.json({'error': 'not_found'}, statusCode: HttpStatus.notFound);
+        }
+        onBackfillTaskChanged?.call(task);
+        return SyncHttpResponse.json({'task': task.toJson()});
+      }
+      if (method == 'GET' && action == 'results') {
+        final task = await store.getTask(id);
+        if (task == null) {
+          return SyncHttpResponse.json({'error': 'not_found'}, statusCode: HttpStatus.notFound);
+        }
+        final limit = (int.tryParse(request.queryParameters['limit'] ?? '200') ?? 200).clamp(1, maxSyncPageLimit);
+        final offset = (int.tryParse(request.queryParameters['offset'] ?? '0') ?? 0).clamp(0, 1 << 30);
+        final page = await archive.queryChunkResults(backfillTaskChunkHash(id), limit: limit, offset: offset);
+        final payload = SyncBackfillResultsPage(
+          taskId: id,
+          total: page.total,
+          limit: limit,
+          offset: offset,
+          items: page.items,
+        );
+        return SyncHttpResponse.json(payload.toJson());
+      }
+    }
+    return SyncHttpResponse.json({'error': 'not_found'}, statusCode: HttpStatus.notFound);
   }
 
   /// Normalizes deployment prefixes such as `/quax-sync/v1/sync` down to `/v1/sync`.

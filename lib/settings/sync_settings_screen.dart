@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:quax/generated/l10n.dart';
 import 'package:quax/settings/_settings_block.dart';
+import 'package:quax/settings/sync_backfill_screen.dart';
 import 'package:quax/sync/sync_client.dart';
 import 'package:quax/sync/sync_config.dart';
 import 'package:quax/sync/sync_controller.dart';
@@ -457,6 +458,20 @@ class _SyncSettingsScreenState extends State<SyncSettingsScreen> {
         ),
         SettingsBlock(
           children: [
+            ListTile(
+              leading: Icon(Icons.history_rounded, color: colors.primary),
+              title: Text(l10n.sync_backfill_title),
+              subtitle: Text(l10n.sync_backfill_entry_subtitle),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (context) => const SyncBackfillScreen()),
+              ),
+            ),
+          ],
+        ),
+        SettingsBlock(
+          children: [
             Padding(
               padding: const EdgeInsets.all(16),
               child: Column(
@@ -790,6 +805,20 @@ class _SyncSettingsScreenState extends State<SyncSettingsScreen> {
                     ],
                   ),
                 ],
+              ),
+            ),
+          ],
+        ),
+        SettingsBlock(
+          children: [
+            ListTile(
+              leading: Icon(Icons.history_rounded, color: colors.primary),
+              title: Text(l10n.sync_backfill_title),
+              subtitle: Text(l10n.sync_backfill_entry_subtitle),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (context) => const SyncBackfillScreen()),
               ),
             ),
           ],

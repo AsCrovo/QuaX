@@ -11,6 +11,8 @@ import 'package:quax/group/feed_cache.dart';
 import 'package:quax/profile/profile_model.dart';
 import 'package:quax/sync/sync_api_router.dart';
 import 'package:quax/sync/sync_archive_store.dart';
+import 'package:quax/sync/sync_backfill_service.dart';
+import 'package:quax/sync/sync_backfill_store.dart';
 import 'package:quax/sync/sync_client.dart';
 import 'package:quax/sync/sync_collector_service.dart';
 import 'package:quax/sync/sync_config.dart';
@@ -155,6 +157,7 @@ class SyncController extends Store<SyncControllerState> {
   final BasePrefService prefs;
   final FeedCache feedCache;
   final SyncArchiveStore archive;
+  final SyncBackfillStore? backfillStore;
   final SyncConfigBackend configBackend;
   final SyncForegroundServiceBridge foregroundService;
   final Future<void> Function()? onConfigPulled;
@@ -176,6 +179,7 @@ class SyncController extends Store<SyncControllerState> {
 
   SyncHttpServer? _httpServer;
   SyncCollectorService? _collector;
+  SyncBackfillService? _backfillService;
   SyncRelayTunnelClient? _tunnel;
   SyncClient? _client;
   Future<SyncRunResult?>? _activeSync;
@@ -185,12 +189,13 @@ class SyncController extends Store<SyncControllerState> {
     required this.prefs,
     required this.feedCache,
     required this.archive,
+    this.backfillStore,
     required this.configBackend,
     this.foregroundService = const SyncForegroundServiceBridge(),
     this.onConfigPulled,
     this.loadLiveChunkHashes,
     bool Function()? hasLocalAccount,
-    this.appVersion = '5.3.2',
+    this.appVersion = '5.4.0',
     this.autoSyncThrottle = defaultAutoSyncThrottle,
     DateTime Function()? now,
     SyncClient Function(SyncSettingsData settings)? clientFactory,
@@ -417,14 +422,31 @@ class SyncController extends Store<SyncControllerState> {
       );
       _collector = collector;
 
+      final taskStore = backfillStore;
+      SyncBackfillService? backfillService;
+      if (taskStore != null) {
+        await taskStore.resetInterruptedRunningTasks();
+        backfillService = SyncBackfillService.live(
+          store: taskStore,
+          archive: archive,
+          collector: collector,
+          feedCache: feedCache,
+        );
+        collector.backfillStep = backfillService.runNextUnit;
+      }
+      _backfillService = backfillService;
+
       final router = SyncApiRouter(
         bearerToken: settings.serverToken,
         archive: archive,
+        backfillStore: taskStore,
         configBackend: configBackend,
         appVersion: appVersion,
         statusProvider: () => _collector?.status ?? const SyncCollectorStatus(),
         tunnelStatusProvider: () =>
             _tunnel?.toStatusJson() ?? const {'state': 'disconnected', 'connected': false},
+        estimateBackfillUnits: backfillService == null ? null : backfillService.estimateTotalUnits,
+        onBackfillTaskChanged: (_) => _collector?.wakeNow(),
       );
 
       final server = SyncHttpServer(router: router, port: settings.serverPort);
@@ -491,6 +513,7 @@ class SyncController extends Store<SyncControllerState> {
   Future<void> stopServer() async {
     final collector = _collector;
     _collector = null;
+    _backfillService = null;
     final tunnel = _tunnel;
     _tunnel = null;
     final server = _httpServer;
@@ -862,6 +885,96 @@ class SyncController extends Store<SyncControllerState> {
 
   Future<TweetStatus> proxySearchTweets(String query, {String? cursor, int limit = 20}) =>
       _requireClient().searchTweets(query, cursor: cursor, limit: limit);
+
+  /// Lists backfill tasks from local SQLite (collector server) or via `/v1/backfill/tasks` (client).
+  Future<List<SyncBackfillTask>> listBackfillTasks() async {
+    if (isServerMode) {
+      return _requireBackfillStore().listTasks();
+    }
+    if (isClientMode) {
+      return _requireClient().listBackfillTasks();
+    }
+    return const [];
+  }
+
+  /// Creates a backfill task on the collector server (either locally in server mode or via API in client mode).
+  Future<SyncBackfillTask> createBackfillTask(SyncBackfillCreateRequest request) async {
+    if (isServerMode) {
+      final store = _requireBackfillStore();
+      final estimated = await _backfillService?.estimateTotalUnits(request);
+      final task = await store.createTask(request, initialTotalUnits: estimated);
+      _collector?.wakeNow();
+      return task;
+    }
+    if (isClientMode) {
+      return _requireClient().createBackfillTask(request);
+    }
+    throw const SyncException('Backfill tasks require collector server or sync client mode', errorCode: 'unsupported_role');
+  }
+
+  Future<SyncBackfillTask> pauseBackfillTask(String id) async {
+    if (isServerMode) {
+      final task = await _requireBackfillStore().pauseTask(id);
+      if (task == null) throw const SyncException('Backfill task not found', statusCode: 404, errorCode: 'not_found');
+      _collector?.wakeNow();
+      return task;
+    }
+    return _requireClient().pauseBackfillTask(id);
+  }
+
+  Future<SyncBackfillTask> resumeBackfillTask(String id) async {
+    if (isServerMode) {
+      final task = await _requireBackfillStore().resumeTask(id);
+      if (task == null) throw const SyncException('Backfill task not found', statusCode: 404, errorCode: 'not_found');
+      _collector?.wakeNow();
+      return task;
+    }
+    return _requireClient().resumeBackfillTask(id);
+  }
+
+  Future<SyncBackfillTask> cancelBackfillTask(String id) async {
+    if (isServerMode) {
+      final task = await _requireBackfillStore().cancelTask(id);
+      if (task == null) throw const SyncException('Backfill task not found', statusCode: 404, errorCode: 'not_found');
+      _collector?.wakeNow();
+      return task;
+    }
+    return _requireClient().cancelBackfillTask(id);
+  }
+
+  Future<void> deleteBackfillTask(String id) async {
+    if (isServerMode) {
+      await _requireBackfillStore().deleteTask(id);
+      return;
+    }
+    await _requireClient().deleteBackfillTask(id);
+  }
+
+  Future<SyncBackfillResultsPage> loadBackfillResults(
+    String id, {
+    int limit = 200,
+    int offset = 0,
+  }) async {
+    if (isServerMode) {
+      final page = await archive.queryChunkResults(backfillTaskChunkHash(id), limit: limit, offset: offset);
+      return SyncBackfillResultsPage(
+        taskId: id,
+        total: page.total,
+        limit: limit,
+        offset: offset,
+        items: page.items,
+      );
+    }
+    return _requireClient().fetchBackfillResults(id, limit: limit, offset: offset);
+  }
+
+  SyncBackfillStore _requireBackfillStore() {
+    final store = backfillStore;
+    if (store == null) {
+      throw const SyncException('Backfill task store is not configured', errorCode: 'backfill_unavailable');
+    }
+    return store;
+  }
 
   SyncClient _requireClient() {
     final client = _client;

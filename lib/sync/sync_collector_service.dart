@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:logging/logging.dart';
@@ -56,6 +57,12 @@ class SyncCollectorService {
   final Random _random;
   final SyncRetentionPolicy retentionPolicy;
   final void Function(SyncCollectorStatus status)? onStatusChanged;
+  Future<bool> Function({
+    required DateTime now,
+    required bool immediateOnly,
+    required bool isIdleGap,
+    DateTime? yieldAt,
+  })? backfillStep;
 
   SyncCollectorConfig _config;
   SyncCollectorStatus _status = const SyncCollectorStatus();
@@ -65,6 +72,7 @@ class SyncCollectorService {
   DateTime? _lastRequestAt;
   DateTime? _lastCleanupAt;
   Future<void>? _loopFuture;
+  Completer<void>? _sleepWake;
 
   SyncCollectorService({
     required this.archive,
@@ -80,6 +88,7 @@ class SyncCollectorService {
     SyncCollectorConfig? config,
     this.retentionPolicy = const SyncRetentionPolicy(),
     this.onStatusChanged,
+    this.backfillStep,
   }) : endpointStatus = endpointStatus ?? AccountEndpointStatus(),
        regulator = regulator ?? RequestRegulator(Random()),
        _sleep = sleep ?? Future<void>.delayed,
@@ -126,6 +135,42 @@ class SyncCollectorService {
 
   bool get isRunning => _running;
 
+  bool get isCollectionBlocked =>
+      _status.phase == SyncCollectorPhase.circuitBroken || _status.phase == SyncCollectorPhase.rateLimited;
+
+  /// Interrupts any idle sleep so newly queued or resumed backfill tasks run without waiting.
+  void wakeNow() {
+    final wake = _sleepWake;
+    if (wake != null && !wake.isCompleted) {
+      wake.complete();
+    }
+  }
+
+  /// Exposes the shared account selector for strictly serial backfill execution.
+  Future<Account?> pickAccountForEndpoint(String endpoint) => _pickAccount(endpoint);
+
+  /// Exposes the shared pacing gate ([RequestRegulator] + `minRequestInterval` + jitter) for backfill.
+  Future<void> waitForSafePace(Account account, String endpoint) async {
+    await _waitForSafePace(account, endpoint);
+    _lastRequestAt = _now();
+  }
+
+  /// Trips the shared collector circuit breaker (e.g. on 401/suspension during backfill).
+  void tripCircuitBreaker(String alertCode, String message, String accountHealth) =>
+      _tripCircuitBreaker(alertCode, message, accountHealth);
+
+  /// Transitions the shared collector into `rateLimited` cooldown (e.g. on 429 during backfill).
+  void enterRateLimit(Duration wait, String message) {
+    _emit(
+      _status.copyWith(
+        phase: SyncCollectorPhase.rateLimited,
+        nextPollAt: _now().add(wait),
+        lastError: message,
+        accountHealth: 'rate_limited',
+      ),
+    );
+  }
+
   void updateConfig(SyncCollectorConfig next) {
     _config = next;
   }
@@ -157,6 +202,7 @@ class SyncCollectorService {
   Future<void> stop() async {
     _stopRequested = true;
     _running = false;
+    wakeNow();
     _emit(_status.copyWith(enabled: false, phase: SyncCollectorPhase.stopped, clearNextPollAt: true));
     await _loopFuture;
     _loopFuture = null;
@@ -207,6 +253,13 @@ class SyncCollectorService {
             _status.phase == SyncCollectorPhase.rateLimited) {
           break;
         }
+
+        // Between normal chunk fetches, honor any `immediate` backfill tasks under the same serial lock.
+        await _drainImmediateBackfill();
+        if (_status.phase == SyncCollectorPhase.circuitBroken ||
+            _status.phase == SyncCollectorPhase.rateLimited) {
+          break;
+        }
       }
 
       if (_status.phase == SyncCollectorPhase.running) {
@@ -233,11 +286,85 @@ class SyncCollectorService {
         _running = false;
         break;
       }
-      final nextAt = _status.nextPollAt;
-      final wait = nextAt == null ? _nextRoundWait(_now()) : nextAt.difference(_now());
-      if (wait > Duration.zero) {
-        await _sleep(wait);
+      final nextAt = _status.nextPollAt ?? _now().add(_nextRoundWait(_now()));
+      final step = backfillStep;
+      if (step == null) {
+        final wait = nextAt.difference(_now());
+        if (wait > Duration.zero) {
+          await _sleepInterruptible(wait);
+        }
+        continue;
       }
+
+      // During the inter-round idle gap, interleave eligible backfill units and yield promptly when nextAt arrives.
+      // Stay in this gap loop on wakeNow() so newly created/resumed backfill tasks start immediately without
+      // triggering an early normal collection round.
+      while (_running && !_stopRequested && _now().isBefore(nextAt)) {
+        if (!isCollectionBlocked) {
+          var ranAny = false;
+          while (_running && !_stopRequested && !isCollectionBlocked) {
+            final currentNow = _now();
+            if (!currentNow.isBefore(nextAt)) break;
+            _roundActive = true;
+            bool didWork;
+            try {
+              didWork = await step(
+                now: currentNow,
+                immediateOnly: false,
+                isIdleGap: true,
+                yieldAt: nextAt,
+              );
+            } finally {
+              _roundActive = false;
+            }
+            if (_status.phase == SyncCollectorPhase.circuitBroken) {
+              _running = false;
+              break;
+            }
+            if (!didWork) break;
+            ranAny = true;
+          }
+          if (ranAny && _now().isBefore(nextAt)) continue;
+        }
+
+        if (!_running || _stopRequested || _status.phase == SyncCollectorPhase.circuitBroken) {
+          break;
+        }
+        final effectiveNextAt =
+            _status.phase == SyncCollectorPhase.rateLimited && _status.nextPollAt != null
+                ? _status.nextPollAt!
+                : nextAt;
+        final remaining = effectiveNextAt.difference(_now());
+        if (remaining <= Duration.zero) break;
+        final slice = remaining > const Duration(seconds: 30) ? const Duration(seconds: 30) : remaining;
+        await _sleepInterruptible(slice);
+      }
+    }
+  }
+
+  Future<void> _drainImmediateBackfill() async {
+    final step = backfillStep;
+    if (step == null) return;
+    while (!isCollectionBlocked && !(_stopRequested && !_running && _loopFuture != null)) {
+      final didWork = await step(
+        now: _now(),
+        immediateOnly: true,
+        isIdleGap: false,
+      );
+      if (!didWork) break;
+    }
+  }
+
+  Future<void> _sleepInterruptible(Duration wait) async {
+    final wake = Completer<void>();
+    _sleepWake = wake;
+    try {
+      await Future.any([
+        _sleep(wait),
+        wake.future,
+      ]);
+    } finally {
+      if (identical(_sleepWake, wake)) _sleepWake = null;
     }
   }
 

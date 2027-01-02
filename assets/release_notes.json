@@ -1,5 +1,15 @@
 [
   {
+    "version": "5.4.0",
+    "notes": [
+      "Added date and date-range backfill task system (SQLite v37): create, monitor, pause, resume, cancel, and delete backfill tasks from either device (Settings > Collector & Sync or the group feed date sheet) while executing all X requests strictly on the collector server",
+      "Supports targeting All groups, a specific group, a single user (@username), or an X List, with automatic daily slicing (since:D-1 until:D+1, 476-char chunk repacking preserving real group chunk hashes, strict local-timezone trimming, and configurable max pages per day)",
+      "Added three collector-side scheduling modes sharing the same serial lock, RequestRegulator pacing, 429 cooldown, and 401 circuit breaker: Idle gaps (default, yields promptly when normal polling is due), Quiet window only (default 01:00-07:00, supports midnight wrap-around), and Immediate serial",
+      "Added per-unit SQLite checkpoint persistence for seamless resume across pauses or restarts, plus incremental streaming sync so completed days appear right away",
+      "Group backfill results merge silently into FeedCache without triggering the NewPostsPill banner or disturbing reading position; standalone user/list backfill tasks store under synthetic backfill:task:<id> hashes (excluded from chunk_mismatch warnings) with an offline paginated results viewer and automatic cleanup on deletion"
+    ]
+  },
+  {
     "version": "5.3.2",
     "notes": [
       "Fixed collector-mode foreground/manual refreshes writing fresh posts only to feed_group_chunk without archiving them into sync_post_archive: added BackgroundRefreshModel.onFirstPage archiving (advancing watermarks only on overlap so gaps stay queued for backfill) and zero-request local page-0 seeding on server start / Collect now",

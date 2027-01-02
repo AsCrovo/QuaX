@@ -15,6 +15,7 @@ const String tableFeedGroupChunk = 'feed_group_chunk';
 const String tableFeedGroupChunkRefresh = 'feed_group_chunk_refresh';
 const String tableSyncPostArchive = 'sync_post_archive';
 const String tableSyncChunkState = 'sync_chunk_state';
+const String tableSyncBackfillTask = 'sync_backfill_task';
 // Dropped in version 30
 const String tableFeedGroupCursor = 'feed_group_cursor';
 
@@ -34,7 +35,7 @@ const String tableAccounts = 'accounts';
 
 const String tableInstalledVersion = 'installed_version';
 
-const int databaseVersion = 36;
+const int databaseVersion = 37;
 
 class Repository {
   static final log = Logger('Repository');
@@ -371,6 +372,37 @@ class Repository {
             'last_error TEXT, '
             'has_gap INTEGER NOT NULL DEFAULT 0)',
             reverseSql: 'DROP TABLE IF EXISTS $tableSyncChunkState'),
+      ],
+      37: [
+        SqlMigration(
+            'ALTER TABLE $tableSyncPostArchive ADD COLUMN is_backfill INTEGER NOT NULL DEFAULT 0'),
+        SqlMigration(
+            'CREATE TABLE IF NOT EXISTS $tableSyncBackfillTask ('
+            'id VARCHAR PRIMARY KEY, '
+            'target_kind VARCHAR NOT NULL, '
+            "target_id VARCHAR NOT NULL DEFAULT '', "
+            "target_label VARCHAR NOT NULL DEFAULT '', "
+            'start_day VARCHAR NOT NULL, '
+            'end_day VARCHAR NOT NULL, '
+            "schedule_mode VARCHAR NOT NULL DEFAULT 'idle_gap', "
+            'idle_start_hour INTEGER NOT NULL DEFAULT 1, '
+            'idle_end_hour INTEGER NOT NULL DEFAULT 7, '
+            'max_pages_per_day INTEGER NOT NULL DEFAULT 5, '
+            "status VARCHAR NOT NULL DEFAULT 'queued', "
+            'total_units INTEGER NOT NULL DEFAULT 0, '
+            'completed_units INTEGER NOT NULL DEFAULT 0, '
+            'current_day VARCHAR, '
+            'current_chunk_index INTEGER NOT NULL DEFAULT 0, '
+            'collected_count INTEGER NOT NULL DEFAULT 0, '
+            'last_error TEXT, '
+            'created_at INTEGER NOT NULL, '
+            'updated_at INTEGER NOT NULL, '
+            'finished_at INTEGER)',
+            reverseSql: 'DROP TABLE IF EXISTS $tableSyncBackfillTask'),
+        SqlMigration(
+            'CREATE INDEX IF NOT EXISTS idx_sync_backfill_task_status '
+            'ON $tableSyncBackfillTask (status, created_at)',
+            reverseSql: 'DROP INDEX IF EXISTS idx_sync_backfill_task_status'),
       ],
     });
   }

@@ -62,6 +62,7 @@ Future<DatePickResult?> showDateJumpSheet(
   required List<DateTime> availableDays,
   DateTime? selectedDay,
   bool canOpenRemote = false,
+  VoidCallback? onOpenBackfill,
   DatePickAction initialMode = DatePickAction.filterDay,
   SavedDateBasis? savedDateBasis,
   ValueChanged<SavedDateBasis>? onSavedDateBasisChanged,
@@ -71,6 +72,7 @@ Future<DatePickResult?> showDateJumpSheet(
       availableDays: availableDays,
       selectedDay: selectedDay,
       canOpenRemote: canOpenRemote,
+      onOpenBackfill: onOpenBackfill,
       initialMode: initialMode,
       savedDateBasis: savedDateBasis,
       onSavedDateBasisChanged: onSavedDateBasisChanged,
@@ -82,6 +84,7 @@ class _DateJumpSheetBody extends StatefulWidget {
   final List<DateTime> availableDays;
   final DateTime? selectedDay;
   final bool canOpenRemote;
+  final VoidCallback? onOpenBackfill;
   final DatePickAction initialMode;
   final SavedDateBasis? savedDateBasis;
   final ValueChanged<SavedDateBasis>? onSavedDateBasisChanged;
@@ -90,6 +93,7 @@ class _DateJumpSheetBody extends StatefulWidget {
     required this.availableDays,
     required this.selectedDay,
     required this.canOpenRemote,
+    this.onOpenBackfill,
     required this.initialMode,
     this.savedDateBasis,
     this.onSavedDateBasisChanged,
@@ -197,6 +201,18 @@ class _DateJumpSheetBodyState extends State<_DateJumpSheetBody> {
             subtitle: Text(l10n.date_browse_online_description),
             trailing: const Icon(Icons.chevron_right),
             onTap: () => _pickAndClose(DatePickAction.openRemoteDay),
+          ),
+        if (widget.onOpenBackfill != null)
+          ListTile(
+            leading: Icon(Icons.history_rounded, color: colors.primary),
+            title: Text(l10n.sync_backfill_title),
+            subtitle: Text(l10n.sync_backfill_entry_subtitle),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () {
+              final callback = widget.onOpenBackfill!;
+              Navigator.pop(context, null);
+              callback();
+            },
           ),
         if (quickDays.isNotEmpty) ...[
           Padding(

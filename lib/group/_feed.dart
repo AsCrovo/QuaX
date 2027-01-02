@@ -15,6 +15,8 @@ import 'package:quax/group/refresh/shown_feed_id.dart';
 import 'package:quax/group/shown_feed_model.dart';
 import 'package:flutter_triple/flutter_triple.dart';
 import 'package:quax/subscriptions/users_model.dart';
+import 'package:quax/settings/sync_backfill_screen.dart';
+import 'package:quax/sync/sync_backfill_store.dart';
 import 'package:quax/sync/sync_client.dart';
 import 'package:quax/sync/sync_controller.dart';
 import 'package:quax/tweet/date_filter.dart';
@@ -141,6 +143,7 @@ class _SubscriptionGroupFeedState extends State<SubscriptionGroupFeed> {
     final dateStore = readOptionalProvider<DateFilterStore?>(context);
     final dateJump = readOptionalProvider<DateJumpController?>(context);
     final filterStore = readOptionalProvider<FeedFilterStore?>(context);
+    final sync = readOptionalProvider<SyncController?>(context);
     final hasSearchableChunks = widget.chunks.any((chunk) => chunk is SearchFeedChunk);
     final groupTitle = widget.group.isMainFeed ? L10n.of(context).following : widget.group.name;
     return Scaffold(
@@ -152,6 +155,18 @@ class _SubscriptionGroupFeedState extends State<SubscriptionGroupFeed> {
           onTopItemChanged: keepPosition ? _storePosition : null,
           dateFilterStore: dateStore,
           dateJumpController: dateJump,
+          onOpenBackfill: sync != null && !sync.isStandalone
+              ? () => Navigator.pushNamed(
+                  context,
+                  routeSettingsSyncBackfill,
+                  arguments: SyncBackfillArguments(
+                    initialTargetKind: BackfillTargetKind.group,
+                    initialTargetId: widget.group.id,
+                    initialTargetLabel: groupTitle,
+                    initialDay: dateStore?.selectedDay,
+                  ),
+                )
+              : null,
           onOpenRemoteDay: hasSearchableChunks
               ? (day) => openDayBrowse(
                   context,

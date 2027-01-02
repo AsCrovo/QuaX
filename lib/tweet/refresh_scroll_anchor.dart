@@ -105,10 +105,13 @@ Set<String> chainIdentityKeys(TweetChain chain) {
 }
 
 /// Resolves the anchor index after a refresh so the user's current post stays in place.
+/// Any chains matching [excludedNewKeys] (e.g. silent historical backfill posts) are preserved
+/// in the list without inflating [RefreshAnchorResult.newItemsAbove] or [RefreshAnchorResult.unseenNewIds].
 RefreshAnchorResult resolveRefreshAnchor({
   required List<TweetChain> posts,
   required ScrollAnchorSnapshot? snapshot,
   required bool keepScrollOnRefresh,
+  Set<String> excludedNewKeys = const {},
 }) {
   if (!keepScrollOnRefresh || snapshot == null || posts.isEmpty) {
     return RefreshAnchorResult.top;
@@ -116,7 +119,7 @@ RefreshAnchorResult resolveRefreshAnchor({
 
   final exactIndex = _findExactIndex(posts, snapshot);
   if (exactIndex >= 0) {
-    final newKeys = _collectNewChainKeysAbove(posts, exactIndex, snapshot);
+    final newKeys = _collectNewChainKeysAbove(posts, exactIndex, snapshot, excludedNewKeys: excludedNewKeys);
     return RefreshAnchorResult(
       index: exactIndex,
       newItemsAbove: newKeys.length,
@@ -128,7 +131,7 @@ RefreshAnchorResult resolveRefreshAnchor({
 
   final nearestIndex = _findNearestIndexByTime(posts, snapshot.createdAt);
   if (nearestIndex >= 0) {
-    final newKeys = _collectNewChainKeysAbove(posts, nearestIndex, snapshot);
+    final newKeys = _collectNewChainKeysAbove(posts, nearestIndex, snapshot, excludedNewKeys: excludedNewKeys);
     return RefreshAnchorResult(
       index: nearestIndex,
       newItemsAbove: newKeys.length,
@@ -169,20 +172,25 @@ int _findNearestIndexByTime(List<TweetChain> posts, DateTime? targetTime) {
 List<Set<String>> _collectNewChainKeysAbove(
   List<TweetChain> posts,
   int anchorIndex,
-  ScrollAnchorSnapshot snapshot,
-) {
+  ScrollAnchorSnapshot snapshot, {
+  Set<String> excludedNewKeys = const {},
+}) {
   if (anchorIndex <= 0) return const [];
   if (snapshot.visibleIdsAbove.isEmpty) {
     final count = anchorIndex > snapshot.index ? anchorIndex - snapshot.index : 0;
     if (count <= 0) return const [];
-    return [for (var i = 0; i < count; i++) chainIdentityKeys(posts[i])];
+    return [
+      for (var i = 0; i < count; i++)
+        if (excludedNewKeys.isEmpty || !chainIdentityKeys(posts[i]).any(excludedNewKeys.contains))
+          chainIdentityKeys(posts[i]),
+    ];
   }
   final result = <Set<String>>[];
   for (var i = 0; i < anchorIndex; i++) {
     final keys = chainIdentityKeys(posts[i]);
-    if (!keys.any(snapshot.visibleIdsAbove.contains)) {
-      result.add(keys);
-    }
+    if (keys.any(snapshot.visibleIdsAbove.contains)) continue;
+    if (excludedNewKeys.isNotEmpty && keys.any(excludedNewKeys.contains)) continue;
+    result.add(keys);
   }
   return result;
 }

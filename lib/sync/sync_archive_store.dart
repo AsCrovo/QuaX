@@ -18,6 +18,15 @@ class SyncRetentionPolicy {
   });
 }
 
+/// Synthetic `chunk_hash` prefix used for standalone user/list backfill task archives.
+const String backfillSyntheticChunkPrefix = 'backfill:task:';
+
+/// Deterministic synthetic `chunk_hash` for storing results of a user or list backfill task.
+String backfillTaskChunkHash(String taskId) => '$backfillSyntheticChunkPrefix$taskId';
+
+/// Returns true when [chunkHash] belongs to a synthetic standalone backfill task archive.
+bool isBackfillSyntheticHash(String chunkHash) => chunkHash.startsWith(backfillSyntheticChunkPrefix);
+
 /// One archived [TweetChain] row with its strictly monotonic [seq] cursor.
 class SyncArchiveEntry {
   final int seq;
@@ -27,6 +36,7 @@ class SyncArchiveEntry {
   final int? newestCreatedAt;
   final String payloadJson;
   final int collectedAt;
+  final bool isBackfill;
 
   const SyncArchiveEntry({
     required this.seq,
@@ -36,6 +46,7 @@ class SyncArchiveEntry {
     required this.newestCreatedAt,
     required this.payloadJson,
     required this.collectedAt,
+    this.isBackfill = false,
   });
 
   factory SyncArchiveEntry.fromMap(Map<String, Object?> row) => SyncArchiveEntry(
@@ -46,6 +57,11 @@ class SyncArchiveEntry {
     newestCreatedAt: row['newest_created_at'] as int?,
     payloadJson: row['payload_json'] as String,
     collectedAt: row['collected_at'] as int,
+    isBackfill: switch (row['is_backfill']) {
+      final bool flag => flag,
+      final num n => n != 0,
+      _ => false,
+    },
   );
 
   Map<String, dynamic> toJson() => {
@@ -55,6 +71,7 @@ class SyncArchiveEntry {
     'newest_post_id': newestPostId,
     'newest_created_at': newestCreatedAt,
     'collected_at': collectedAt,
+    'is_backfill': isBackfill,
     'chain': jsonDecode(payloadJson),
   };
 
@@ -220,7 +237,12 @@ class SyncArchiveStore {
 
   /// Appends [chains] for [chunkHash], deduplicating by `(chunk_hash, chain_id, newest_post_id)`.
   /// Returns the number of newly inserted rows.
-  Future<int> appendChains(String chunkHash, List<TweetChain> chains, {DateTime? collectedAt}) async {
+  Future<int> appendChains(
+    String chunkHash,
+    List<TweetChain> chains, {
+    DateTime? collectedAt,
+    bool isBackfill = false,
+  }) async {
     if (chains.isEmpty) return 0;
     final collectedMs = (collectedAt ?? _now()).toUtc().millisecondsSinceEpoch;
     final database = await _database();
@@ -247,6 +269,7 @@ class SyncArchiveStore {
             'newest_created_at': newestAt,
             'payload_json': payload,
             'collected_at': collectedMs,
+            'is_backfill': isBackfill ? 1 : 0,
           },
           conflictAlgorithm: ConflictAlgorithm.ignore,
         );
@@ -254,6 +277,42 @@ class SyncArchiveStore {
       }
       return inserted;
     });
+  }
+
+  /// Queries archived entries for a single [chunkHash], ordered newest first, with total row count.
+  Future<({List<SyncArchiveEntry> items, int total})> queryChunkResults(
+    String chunkHash, {
+    int limit = 200,
+    int offset = 0,
+  }) async {
+    final safeLimit = limit.clamp(1, maxSyncPageLimit);
+    final safeOffset = max(0, offset);
+    final database = await _database();
+    final total = _firstInt(
+      await database.rawQuery(
+        'SELECT COUNT(*) FROM $tableSyncPostArchive WHERE chunk_hash = ?',
+        [chunkHash],
+      ),
+    );
+    final rows = await database.query(
+      tableSyncPostArchive,
+      where: 'chunk_hash = ?',
+      whereArgs: [chunkHash],
+      orderBy: 'COALESCE(newest_created_at, 0) DESC, seq DESC',
+      limit: safeLimit,
+      offset: safeOffset,
+    );
+    return (items: rows.map(SyncArchiveEntry.fromMap).toList(), total: total);
+  }
+
+  /// Deletes all archived rows belonging to [chunkHash]. Returns number of deleted rows.
+  Future<int> deleteChunk(String chunkHash) async {
+    final database = await _database();
+    return database.delete(
+      tableSyncPostArchive,
+      where: 'chunk_hash = ?',
+      whereArgs: [chunkHash],
+    );
   }
 
   /// Reads archived entries strictly after [sinceSeq], ordered ascending by `seq`.

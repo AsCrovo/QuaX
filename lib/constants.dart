@@ -152,6 +152,7 @@ const routeSettings = '/settings';
 const routeSettingsExport = '/settings/export';
 const routeSettingsHome = '/settings/home';
 const routeSettingsSync = '/settings/sync';
+const routeSettingsSyncBackfill = '/settings/sync/backfill';
 const routeStatus = '/status';
 
 const discordInviteUrl = 'https://discord.gg/K7UHuywPWD';

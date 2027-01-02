@@ -273,4 +273,43 @@ void main() {
       expect(stateRows.single['has_gap'], 1, reason: 'Chunk gap state must persist across restarts');
     });
   });
+
+  group('Version 37', () {
+    test('Should add is_backfill default 0 to archive rows and create sync_backfill_task table', () async {
+      final database = await databaseAt(36);
+      await database.insert(tableSyncPostArchive, {
+        'chunk_hash': 'h1',
+        'chain_id': 'c1',
+        'newest_post_id': 'p1',
+        'newest_created_at': 1000,
+        'payload_json': '{}',
+        'collected_at': 2000,
+      });
+
+      await migrate(database, 36, 37);
+
+      final archiveRows = await database.query(tableSyncPostArchive);
+      expect(archiveRows.single['is_backfill'], 0,
+          reason: 'Existing archived rows must default to is_backfill = 0');
+
+      await database.insert(tableSyncBackfillTask, {
+        'id': 'task-1',
+        'target_kind': 'user',
+        'target_id': 'alice',
+        'target_label': '@alice',
+        'start_day': '2027-01-01',
+        'end_day': '2027-01-03',
+        'created_at': 1000,
+        'updated_at': 1000,
+      });
+
+      final tasks = await database.query(tableSyncBackfillTask);
+      expect(tasks, hasLength(1), reason: 'Backfill task row must persist in sync_backfill_task');
+      expect(tasks.single['schedule_mode'], 'idle_gap', reason: 'Default schedule_mode must be idle_gap');
+      expect(tasks.single['idle_start_hour'], 1, reason: 'Default idle_start_hour must be 1');
+      expect(tasks.single['idle_end_hour'], 7, reason: 'Default idle_end_hour must be 7');
+      expect(tasks.single['max_pages_per_day'], 5, reason: 'Default max_pages_per_day must be 5');
+      expect(tasks.single['status'], 'queued', reason: 'Default task status must be queued');
+    });
+  });
 }

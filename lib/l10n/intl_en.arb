@@ -1475,6 +1475,172 @@
   "@sync_auto_start_boot": {},
   "sync_auto_sync_launch": "Auto-sync when app opens",
   "@sync_auto_sync_launch": {},
+  "sync_backfill_cancel": "Cancel",
+  "@sync_backfill_cancel": {},
+  "sync_backfill_collected_count": "{count} collected",
+  "@sync_backfill_collected_count": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "sync_backfill_create_submit": "Create task",
+  "@sync_backfill_create_submit": {},
+  "sync_backfill_current_day": "Day: {day}",
+  "@sync_backfill_current_day": {
+    "placeholders": {
+      "day": {
+        "type": "String"
+      }
+    }
+  },
+  "sync_backfill_delete": "Delete",
+  "@sync_backfill_delete": {},
+  "sync_backfill_delete_confirm_body": "This removes the task record. Standalone user/list backfill archives are also deleted; group timelines are kept.",
+  "@sync_backfill_delete_confirm_body": {},
+  "sync_backfill_delete_confirm_title": "Delete backfill task?",
+  "@sync_backfill_delete_confirm_title": {},
+  "sync_backfill_empty_desc": "Create a task to fetch historical posts by day or date range on the collector device without disturbing your reading position.",
+  "@sync_backfill_empty_desc": {},
+  "sync_backfill_empty_title": "No backfill tasks yet",
+  "@sync_backfill_empty_title": {},
+  "sync_backfill_end_day": "End day",
+  "@sync_backfill_end_day": {},
+  "sync_backfill_entry_subtitle": "Queue idle date-range collection on collector server",
+  "@sync_backfill_entry_subtitle": {},
+  "sync_backfill_error_banner": "Last error: {error}",
+  "@sync_backfill_error_banner": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "sync_backfill_group_merged_hint": "Merged silently into group timeline — use View by day to read.",
+  "@sync_backfill_group_merged_hint": {},
+  "sync_backfill_idle_end_hour": "Window end",
+  "@sync_backfill_idle_end_hour": {},
+  "sync_backfill_idle_start_hour": "Window start",
+  "@sync_backfill_idle_start_hour": {},
+  "sync_backfill_idle_window_same_error": "Window start and end hours must be different.",
+  "@sync_backfill_idle_window_same_error": {},
+  "sync_backfill_list_id_hint": "e.g. 1234567890",
+  "@sync_backfill_list_id_hint": {},
+  "sync_backfill_list_id_label": "X List ID",
+  "@sync_backfill_list_id_label": {},
+  "sync_backfill_max_pages_day": "Max pages per day",
+  "@sync_backfill_max_pages_day": {},
+  "sync_backfill_mode_idle_gap": "Idle gaps (default)",
+  "@sync_backfill_mode_idle_gap": {},
+  "sync_backfill_mode_idle_gap_desc": "Runs between normal polling rounds and yields immediately when the next round is due.",
+  "@sync_backfill_mode_idle_gap_desc": {},
+  "sync_backfill_mode_idle_window": "Quiet window only",
+  "@sync_backfill_mode_idle_window": {},
+  "sync_backfill_mode_idle_window_desc": "Runs only inside the selected local-time window during idle gaps (supports midnight wrap).",
+  "@sync_backfill_mode_idle_window_desc": {},
+  "sync_backfill_mode_immediate": "Immediate serial",
+  "@sync_backfill_mode_immediate": {},
+  "sync_backfill_mode_immediate_desc": "Runs right after the current request finishes while still enforcing RequestRegulator pacing.",
+  "@sync_backfill_mode_immediate_desc": {},
+  "sync_backfill_mode_label": "Schedule mode",
+  "@sync_backfill_mode_label": {},
+  "sync_backfill_new_task": "New task",
+  "@sync_backfill_new_task": {},
+  "sync_backfill_no_groups": "No groups available locally. Pull config from collector first.",
+  "@sync_backfill_no_groups": {},
+  "sync_backfill_pages_short": "{count}p/day",
+  "@sync_backfill_pages_short": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "sync_backfill_pause": "Pause",
+  "@sync_backfill_pause": {},
+  "sync_backfill_progress_units": "{done}/{total} units",
+  "@sync_backfill_progress_units": {
+    "placeholders": {
+      "done": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "sync_backfill_results_empty": "No archived posts for this task yet.",
+  "@sync_backfill_results_empty": {},
+  "sync_backfill_results_load_more": "Load more",
+  "@sync_backfill_results_load_more": {},
+  "sync_backfill_results_title": "Results · {label}",
+  "@sync_backfill_results_title": {
+    "placeholders": {
+      "label": {
+        "type": "String"
+      }
+    }
+  },
+  "sync_backfill_resume": "Resume",
+  "@sync_backfill_resume": {},
+  "sync_backfill_server_only_hint": "All X requests run strictly on the collector server with daily slicing, rate-limit pacing, and SQLite checkpoints.",
+  "@sync_backfill_server_only_hint": {},
+  "sync_backfill_start_day": "Start day",
+  "@sync_backfill_start_day": {},
+  "sync_backfill_status_cancelled": "Cancelled",
+  "@sync_backfill_status_cancelled": {},
+  "sync_backfill_status_completed": "Completed",
+  "@sync_backfill_status_completed": {},
+  "sync_backfill_status_failed": "Failed",
+  "@sync_backfill_status_failed": {},
+  "sync_backfill_status_paused": "Paused",
+  "@sync_backfill_status_paused": {},
+  "sync_backfill_status_queued": "Queued",
+  "@sync_backfill_status_queued": {},
+  "sync_backfill_status_running": "Running",
+  "@sync_backfill_status_running": {},
+  "sync_backfill_synced_count": "Synced {count} backfill posts silently",
+  "@sync_backfill_synced_count": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "sync_backfill_target_all_groups": "All groups",
+  "@sync_backfill_target_all_groups": {},
+  "sync_backfill_target_group": "Group",
+  "@sync_backfill_target_group": {},
+  "sync_backfill_target_kind": "Target type",
+  "@sync_backfill_target_kind": {},
+  "sync_backfill_target_list": "X List",
+  "@sync_backfill_target_list": {},
+  "sync_backfill_target_required": "Please specify a target.",
+  "@sync_backfill_target_required": {},
+  "sync_backfill_target_user": "User (@handle)",
+  "@sync_backfill_target_user": {},
+  "sync_backfill_task_created": "Backfill task queued",
+  "@sync_backfill_task_created": {},
+  "sync_backfill_title": "Backfill tasks",
+  "@sync_backfill_title": {},
+  "sync_backfill_user_hint": "username",
+  "@sync_backfill_user_hint": {},
+  "sync_backfill_user_label": "Username",
+  "@sync_backfill_user_label": {},
+  "sync_backfill_view_results": "View results",
+  "@sync_backfill_view_results": {},
+  "sync_backfill_window_badge": "Window {start}–{end}",
+  "@sync_backfill_window_badge": {
+    "placeholders": {
+      "start": {
+        "type": "String"
+      },
+      "end": {
+        "type": "String"
+      }
+    }
+  },
   "sync_bearer_token": "Bearer token",
   "@sync_bearer_token": {},
   "sync_client_config_title": "Connection settings",
